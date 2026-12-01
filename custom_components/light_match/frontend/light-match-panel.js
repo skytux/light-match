@@ -75,6 +75,44 @@ function autoName(make, model, day = new Date()) {
   return [...parts, date, token].join("_").slice(0, 120);
 }
 
+// ---- Noise killer (pure functions; tested in tests/js) ---------------------
+// Ranges are typed as "1-8, 40-45"; a single value is a range of its own.
+// Returns { ranges, error }: ranges is [[from, to], ...] or null on error.
+const AVOID_LIMITS = { brightness: [0, 100], kelvin: [1000, 12000], hue: [0, 360] };
+function parseRanges(text, kind) {
+  const [lo, hi] = AVOID_LIMITS[kind];
+  const ranges = [];
+  for (const part of String(text || "").split(/[,;]/)) {
+    const t = part.trim();
+    if (!t) continue;
+    const m = t.match(/^(\d+(?:\.\d+)?)\s*(?:(?:-|–|to)\s*(\d+(?:\.\d+)?))?$/);
+    if (!m) return { ranges: null, error: `"${t}" is not a range like 10-20` };
+    const a = Number(m[1]);
+    const b = m[2] === undefined ? a : Number(m[2]);
+    if (a < lo || a > hi || b < lo || b > hi) return { ranges: null, error: `${t}: use ${lo}-${hi}` };
+    // a hue range may wrap through red (350-10); others are put in order
+    ranges.push(kind === "hue" ? [a, b] : [Math.min(a, b), Math.max(a, b)]);
+  }
+  if (ranges.length > 10) return { ranges: null, error: "at most 10 ranges" };
+  return { ranges, error: null };
+}
+
+function formatRanges(ranges) {
+  return (ranges || []).map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(", ");
+}
+
+// Add a value marked as noisy to a range text: joins the last range when it
+// ends within one step, else starts a new single-value range.
+function markNoisy(text, value, step, kind = "brightness") {
+  const { ranges } = parseRanges(text, kind);
+  const list = ranges || [];
+  const last = list[list.length - 1];
+  const gap = kind === "hue" ? Math.abs(((value - last?.[1] + 540) % 360) - 180) : Math.abs(value - last?.[1]);
+  if (last && gap <= step + 1e-9) last[1] = value;
+  else list.push([value, value]);
+  return formatRanges(list);
+}
+
 // ---- Rough camera calibration (pure functions; tested in tests/js) --------
 // The camera is treated as an sRGB-ish sensor: pixels are decoded to linear
 // RGB, optionally corrected by a 3x3 matrix, and turned into CIE xy and a
@@ -533,6 +571,9 @@ class LightMatchPanel extends HTMLElement {
     this._nameEdited = false;
     this._cal = { ...(entry.calibration || {}) };
     this._notes = entry.notes || "";
+    this._avoidLoad(entry);
+    this._sweepStop();
+    this._sweepValue = undefined;
     this._readOnly = null;
     if (this._targets.size === 0 || (this._targets.size === 1 && this._targets.has(previous))) this._targets = new Set([entryId]);
     this._reference = this._defaultReference(entry);
@@ -1235,6 +1276,179 @@ class LightMatchPanel extends HTMLElement {
     );
   }
 
+  // ---- Noise killer ----------------------------------------------------------
+
+  _avoidLoad(entry) {
+    const a = entry.avoid || {};
+    this._avoidDraft = {
+      brightness: formatRanges(a.brightness),
+      kelvin: formatRanges(a.kelvin),
+      hue: formatRanges(a.hue),
+      min_sat: a.min_sat ? String(a.min_sat) : "",
+    };
+    this._avoidError = "";
+  }
+
+  _noiseCard() {
+    const entry = this._entry;
+    if (!entry || !("avoid" in entry)) return "";
+    const d = this._avoidDraft || {};
+    const a = entry.avoid || {};
+    const count = ["brightness", "kelvin", "hue"].reduce((n, k) => n + (a[k] ? a[k].length : 0), 0);
+    const sw = this._sweepCfg || (this._sweepCfg = { kind: "brightness", from: 1, to: 20, step: 1, at: 50, secs: 1.5 });
+    const running = Boolean(this._sweepTimer);
+    const field = (id, label, value, placeholder) =>
+      `<label>${esc(label)}<input id="${id}" value="${esc(value)}" placeholder="${esc(placeholder)}"></label>`;
+    const num = (id, label, value, min, max, step) =>
+      `<label>${esc(label)}<input type="number" id="${id}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`;
+    return `<details class="noise" ${this._noiseOpen ? "open" : ""}>
+        <summary>Noise killer${count ? ` <span class="badge">${count} range${count > 1 ? "s" : ""}</span>` : ""}</summary>
+        <p class="hint">Some lamps buzz or whine at certain brightness levels or colours. List the ranges to keep this lamp out of: a command that would land inside one is moved to the nearest value just outside it (brightness never goes to off; a range from 1 % moves up). The ranges apply to what is sent to the real lamp after calibration; the twin still shows what was asked for. Fades are done by the lamp itself and can pass through a range. Calibration previews here are not changed.</p>
+        <div class="pickers">
+          ${field("avbright", "Brightness of the lamp (%)", d.brightness, "e.g. 1-8, 40-45")}
+          ${entry.modes.white === "color_temp" ? field("avkelvin", "Colour temperature (K)", d.kelvin, "e.g. 2700-2900") : ""}
+          ${entry.modes.color ? field("avhue", "Hue (degrees)", d.hue, "e.g. 350-10, 200-220") : ""}
+          ${entry.modes.color ? field("avsat", "Hue ranges only from saturation (%)", d.min_sat, "0") : ""}
+        </div>
+        <div class="buttons left"><button id="avsave">Save ranges</button>${this._avoidError ? `<span class="bad">${esc(this._avoidError)}</span>` : ""}</div>
+        <h3>Find the noisy spots <small>sends raw values straight to the real lamp, ranges not applied</small></h3>
+        <div class="pickers">
+          <label>Sweep<select id="swkind">${[["brightness", "Brightness (%)"], ...(entry.modes.white === "color_temp" ? [["kelvin", "Colour temperature (K)"]] : []), ...(entry.modes.color ? [["hue", "Hue (degrees)"]] : [])]
+            .map(([k, v]) => `<option value="${k}" ${sw.kind === k ? "selected" : ""}>${esc(v)}</option>`)
+            .join("")}</select></label>
+          ${num("swfrom", "From", sw.from, 0, 12000, "any")}
+          ${num("swto", "To", sw.to, 0, 12000, "any")}
+          ${num("swstep", "Step", sw.step, 0.1, 1000, "any")}
+          ${sw.kind !== "brightness" ? num("swat", "At brightness (%)", sw.at, 1, 100, 1) : ""}
+          ${num("swsecs", "Seconds per step", sw.secs, 0.3, 30, 0.1)}
+        </div>
+        <div class="buttons left">
+          <button id="swstart" ${running ? "disabled" : ""}>Start</button>
+          <button id="swstop" ${running ? "" : "disabled"}>Stop</button>
+          <button id="swmark" ${this._sweepValue === undefined ? "disabled" : ""}>Noisy here</button>
+          <span class="meta" id="swnow">${this._sweepValue === undefined ? "" : esc(this._sweepLabel())}</span>
+        </div>
+        <p class="hint">Listen while it steps; press Noisy here to add the current value to the ranges above (next steps join the same range), then Save ranges.</p>
+      </details>`;
+  }
+
+  _avoidRead() {
+    const $ = (sel) => this.shadowRoot.querySelector(sel);
+    for (const [id, key] of [["#avbright", "brightness"], ["#avkelvin", "kelvin"], ["#avhue", "hue"], ["#avsat", "min_sat"]]) {
+      if ($(id)) this._avoidDraft[key] = $(id).value;
+    }
+  }
+
+  async _avoidSave() {
+    this._avoidRead();
+    const d = this._avoidDraft;
+    const avoid = {};
+    for (const kind of ["brightness", "kelvin", "hue"]) {
+      const { ranges, error } = parseRanges(d[kind], kind);
+      if (error) {
+        this._avoidError = `${kind}: ${error}`;
+        this._render();
+        return;
+      }
+      if (ranges.length) avoid[kind] = ranges;
+    }
+    const sat = Number(d.min_sat || 0);
+    if (Number.isNaN(sat) || sat < 0 || sat > 100) {
+      this._avoidError = "saturation: use 0-100";
+      this._render();
+      return;
+    }
+    if (avoid.hue && sat) avoid.min_sat = sat;
+    try {
+      const res = await this._ws("avoid/set", { entry_id: this._entryId, avoid });
+      const entry = this._entry;
+      if (entry) entry.avoid = res.avoid;
+      this._avoidLoad({ avoid: res.avoid });
+      this._render();
+      this._flash("Noise killer ranges saved.");
+    } catch (err) {
+      this._avoidError = err.message || String(err);
+      this._render();
+    }
+  }
+
+  _sweepRead() {
+    const $ = (sel) => this.shadowRoot.querySelector(sel);
+    const cfg = this._sweepCfg;
+    const n = (id, fallback) => {
+      const v = $(id) ? Number($(id).value) : NaN;
+      return Number.isFinite(v) ? v : fallback;
+    };
+    if ($("#swkind")) cfg.kind = $("#swkind").value;
+    cfg.from = n("#swfrom", cfg.from);
+    cfg.to = n("#swto", cfg.to);
+    cfg.step = Math.max(0.1, n("#swstep", cfg.step));
+    cfg.at = Math.max(1, Math.min(100, n("#swat", cfg.at)));
+    cfg.secs = Math.max(0.3, n("#swsecs", cfg.secs));
+  }
+
+  _sweepLabel() {
+    const unit = { brightness: " %", kelvin: " K", hue: "°" }[this._sweepKind] || "";
+    return `now: ${this._sweepValue}${unit}`;
+  }
+
+  // The raw command for one sweep value: brightness alone, or a white / colour at a brightness.
+  _sweepCommand(kind, value, at) {
+    const pct = (p) => Math.max(1, Math.min(255, Math.round((p * 255) / 100)));
+    if (kind === "brightness") return { brightness: pct(value) };
+    if (kind === "kelvin") return { brightness: pct(at), color_temp_kelvin: Math.round(value) };
+    return { brightness: pct(at), hs_color: [((value % 360) + 360) % 360, 100] };
+  }
+
+  _sweepStart() {
+    this._avoidRead();
+    this._sweepRead();
+    this._sweepStop();
+    const cfg = { ...this._sweepCfg };
+    const [lo, hi] = AVOID_LIMITS[cfg.kind];
+    let to = cfg.to;
+    if (cfg.kind === "hue" && to < cfg.from) to += 360; // wrap through red
+    const values = [];
+    for (let v = cfg.from; v <= to + 1e-9 && values.length < 2000; v += cfg.step) {
+      const value = Math.round(v * 10) / 10;
+      values.push(cfg.kind === "hue" ? value % 360 : Math.max(lo, Math.min(hi, value)));
+    }
+    if (!values.length) return this._flash("Nothing to sweep: From must be below To.");
+    this._sweepKind = cfg.kind;
+    this._sweepStepSize = cfg.step;
+    let i = 0;
+    const tick = async () => {
+      if (i >= values.length) return this._sweepStop(true);
+      this._sweepValue = values[i++];
+      const now = this.shadowRoot.querySelector("#swnow");
+      if (now) now.textContent = this._sweepLabel();
+      try {
+        await this._ws("preview", { entry_id: this._entryId, command: this._sweepCommand(cfg.kind, this._sweepValue, cfg.at), transition: 0 });
+      } catch (err) {
+        this._flash(`Sweep stopped: ${err.message || err}`);
+        return this._sweepStop(true);
+      }
+    };
+    this._sweepTimer = setInterval(tick, cfg.secs * 1000);
+    tick();
+    this._render();
+  }
+
+  _sweepStop(render = false) {
+    if (this._sweepTimer) clearInterval(this._sweepTimer);
+    this._sweepTimer = null;
+    if (render) this._render();
+  }
+
+  _sweepMark() {
+    if (this._sweepValue === undefined) return;
+    this._avoidRead();
+    const key = this._sweepKind;
+    this._avoidDraft[key] = markNoisy(this._avoidDraft[key], this._sweepValue, this._sweepStepSize || 1, key);
+    const input = this.shadowRoot.querySelector({ brightness: "#avbright", kelvin: "#avkelvin", hue: "#avhue" }[key]);
+    if (input) input.value = this._avoidDraft[key];
+  }
+
   _conditionsCard() {
     const entry = this._entry;
     if (!entry || !("calibration" in entry)) return "";
@@ -1454,6 +1668,7 @@ class LightMatchPanel extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._sweepStop();
     if (this._cam) {
       try {
         this._cam.stream.getTracks().forEach((t) => t.stop());
@@ -2043,6 +2258,7 @@ class LightMatchPanel extends HTMLElement {
           <a href="#" id="reset">Reset this cell</a> · <a href="#" id="default">Load default</a>${cell.model_command && cell.source !== "model" ? ` · <a href="#" id="copymodel">Copy from model profile</a>` : ""}
         </div>
         ${this._conditionsCard()}
+        ${this._noiseCard()}
         ${this._cameraCard()}
         <p class="message">${esc(this._message)}</p>
       </div>`
@@ -2103,7 +2319,9 @@ class LightMatchPanel extends HTMLElement {
         .badge { display:inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--success-color, #43a047); color: #fff; vertical-align: middle; }
         .badge.old { background: var(--warning-color, #ffa600); }
         .note { display:block; font-size: 13px; font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere; }
-        details.conditions { margin: 12px 0; }
+        details.conditions, details.noise { margin: 12px 0; }
+        details.noise summary { cursor: pointer; font-weight: 500; }
+        details.noise input[type=number] { display:block; width:100%; box-sizing:border-box; margin-top:4px; padding:6px; font-size:14px; background: var(--card-background-color); color: var(--primary-text-color); border:1px solid var(--divider-color); border-radius:6px; }
         details.conditions summary { cursor: pointer; font-weight: 500; }
         .buttons.left { justify-content: flex-start; align-items: center; gap: 8px; }
         .recommend { border: 2px solid var(--warning-color, #ffa600); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
@@ -2326,6 +2544,21 @@ class LightMatchPanel extends HTMLElement {
       const n = $("#notecount");
       if (n) n.textContent = `${e.target.value.length}/${NOTES_MAX}`;
     });
+    const noise = $("details.noise");
+    if (noise) noise.addEventListener("toggle", () => (this._noiseOpen = noise.open));
+    on("#avsave", "click", () => this._avoidSave());
+    for (const sel of ["#avbright", "#avkelvin", "#avhue", "#avsat"]) on(sel, "input", () => this._avoidRead());
+    for (const sel of ["#swfrom", "#swto", "#swstep", "#swat", "#swsecs"]) on(sel, "change", () => this._sweepRead());
+    on("#swkind", "change", () => {
+      this._avoidRead();
+      this._sweepRead();
+      const defaults = { brightness: [1, 20, 1], kelvin: [this._entry.min_kelvin, this._entry.max_kelvin, 50], hue: [0, 359, 5] }[this._sweepCfg.kind];
+      [this._sweepCfg.from, this._sweepCfg.to, this._sweepCfg.step] = defaults;
+      this._render();
+    });
+    on("#swstart", "click", () => this._sweepStart());
+    on("#swstop", "click", () => this._sweepStop(true));
+    on("#swmark", "click", () => this._sweepMark());
     const details = $("details.conditions");
     if (details) details.addEventListener("toggle", () => (this._condOpen = details.open));
     link("#readonlyclose", () => {

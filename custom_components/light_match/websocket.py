@@ -52,6 +52,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         ws_library_delete,
         ws_library_convert,
         ws_calibration_set,
+        ws_avoid_set,
         ws_github_status,
         ws_github_login,
         ws_github_poll,
@@ -98,6 +99,7 @@ def _summary(data: LightMatchData) -> dict[str, Any]:
         "total": total,
         "calibration": data.calibration,
         "notes": data.notes,
+        "avoid": data.avoid,
         "format_version": FORMAT_VERSION,
     }
 
@@ -648,6 +650,27 @@ async def ws_calibration_set(hass: HomeAssistant, connection: Any, msg: dict[str
         connection.send_error(msg["id"], "invalid_format", str(err))
         return
     connection.send_result(msg["id"], {"calibration": data.calibration, "notes": data.notes})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/avoid/set",
+        vol.Required("entry_id"): str,
+        vol.Required("avoid"): dict,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_avoid_set(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """The noise killer's brightness, colour temperature and hue ranges of a lamp."""
+    if (data := _get(hass, connection, msg)) is None:
+        return
+    try:
+        avoid = await data.async_set_avoid(msg["avoid"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"], {"avoid": avoid})
 
 
 def _groups(hass: HomeAssistant) -> dict[str, Any]:

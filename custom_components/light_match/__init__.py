@@ -50,6 +50,7 @@ from .database import (
     trusted,
 )
 from .formats import CAL_SCREEN, CALIBRATION_KEYS, clean_calibration, clean_notes, migrate
+from .noise import apply_avoid, clean_avoid
 from .profile import Profile, SourceCaps
 from .share import portable_profile
 
@@ -75,6 +76,8 @@ class LightMatchData:
     # how the cells were calibrated (formats.CALIBRATION_SCHEMA) and a free note
     calibration: dict[str, Any] = field(default_factory=dict)
     notes: str | None = None
+    # noise killer: brightness, colour temperature and hue ranges the lamp is kept out of
+    avoid: dict[str, Any] = field(default_factory=dict)
     entity: CalibratedLight | None = None
     _caps_attrs: dict[str, Any] = field(default_factory=dict)
     _listeners: list[Callable[[], None]] = field(default_factory=list)
@@ -98,6 +101,10 @@ class LightMatchData:
                 self.notes = clean_notes(stored.get("notes"))
             except ValueError:
                 self.calibration, self.notes = {}, None
+            try:
+                self.avoid = clean_avoid(stored.get("avoid"))
+            except ValueError:
+                self.avoid = {}
 
     async def async_save(self) -> None:
         """Save the profile cells and refresh the twin's state."""
@@ -106,6 +113,8 @@ class LightMatchData:
             stored["calibration"] = self.calibration
         if self.notes:
             stored["notes"] = self.notes
+        if self.avoid:
+            stored["avoid"] = self.avoid
         await self.store.async_save(stored)
         for listener in list(self._listeners):
             listener()
@@ -232,6 +241,19 @@ class LightMatchData:
         if model is not None:
             profile.model_cells, _ = profile.convert_cells(model.cells, model.modes)
         return profile
+
+    def quiet(self, command: dict[str, Any]) -> dict[str, Any]:
+        """A source command moved out of the lamp's noisy (avoided) ranges."""
+        if not self.avoid:
+            return command
+        caps = self.caps()
+        return apply_avoid(command, self.avoid, caps.min_kelvin, caps.max_kelvin)
+
+    async def async_set_avoid(self, avoid: Any) -> dict[str, Any]:
+        """Store the noise killer's ranges; ValueError if not acceptable."""
+        self.avoid = clean_avoid(avoid)
+        await self.async_save()
+        return self.avoid
 
     async def async_set_cell(
         self, key: str, command: dict[str, Any], mode: str | None = None

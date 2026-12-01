@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 - 2026-12-01
+
+- Noise killer: per lamp, brightness (% of the lamp's brightness), colour temperature (K) and hue (degrees, wrapping, with an optional saturation floor) ranges to keep the lamp out of, for bulbs that buzz or whine at some PWM duties. Applied to the command sent to the real lamp after calibration: a value inside a range moves to the nearest value just outside it, a brightness never to off (a range from 1 % moves up), a colour temperature stays within the lamp's range. The twin keeps reporting what was asked for. Off by default.
+- Panel: a Noise killer section per lamp to edit the ranges, and a sweep that steps brightness, colour temperature or hue on the real lamp (raw values) with a Noisy here button that adds the current value to the ranges.
+- Stored with the lamp's cells (new optional key avoid, storage version unchanged); not part of exported or shared profiles. Websocket command light_match/avoid/set (admin).
+
 ## 0.8.8 - 2026-11-24
 
 - Integration icon (a colour ring with a tick) in custom_components/light_match/brand/ (icon.png 256 px, icon@2x.png 512 px), shown by HACS and Home Assistant and needed for the HACS default store.

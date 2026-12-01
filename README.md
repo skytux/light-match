@@ -184,6 +184,35 @@ You do not need to calibrate everything. Start with the cells that look most
 wrong, typically the lowest brightness levels and the reds. Uncalibrated
 cells use the defaults, and every target between cells is interpolated.
 
+### Noise killer (keep a lamp out of noisy ranges)
+
+Some bulbs buzz or whine at certain brightness levels or colours (their
+PWM duty). Open **Noise killer** under the lamp in the panel and list the
+ranges to keep that lamp out of, like `1-8, 40-45`:
+
+- **Brightness of the lamp (%)**: % of the lamp's own brightness (0-255 =
+  0-100 %). The lowest step counts as 1 %, so a range from 1 % starts at
+  the lowest level.
+- **Colour temperature (K)**, for lamps with colour temperature.
+- **Hue (degrees)**, for colour lamps; `350-10` wraps through red. Set
+  **Hue ranges only from saturation** to leave pale colours alone.
+
+The ranges apply to the command Light Match sends to the real lamp, after
+calibration, since that is what sets the duty that makes the noise. A value
+inside a range moves to the nearest value just outside it (ties go up). A
+brightness never goes to off: a range from 1 % moves up to its upper edge,
+and a colour temperature stays within the lamp's range. For RGB/RGBW/RGBWW
+lamps the hue of the colour channels is turned to the edge and the white
+channels are kept. The twin still reports what was asked for (brightness,
+colour, `match_target`), so automations and scenes see their own values.
+
+**Find the noisy spots** sweeps brightness, colour temperature or hue on the
+real lamp step by step (raw values, ranges not applied); press **Noisy here**
+while it buzzes to add the value to the ranges (following steps join the same
+range), then **Save ranges**. The ranges are stored with the lamp and kept
+across restarts; they are not part of exported or shared profiles, since
+noise is a property of one bulb. Calibration previews are never changed.
+
 ## Use twins from other systems
 
 A twin with a colour source accepts every colour input Home Assistant knows:
@@ -448,6 +477,13 @@ control it. Two ways to make a voice assistant use the calibration:
   calibrated in the colour mode. Lamps without colour LEDs are clamped to
   their range.
 - Lamps that only switch on and off are mirrored but cannot be calibrated.
+- The noise killer moves only the end value of a command. Fades are done by
+  the lamp itself and can pass through an avoided range on the way; use no
+  transition, or one that does not cross the range, if that is audible. Only
+  the brightness value is moved, not the duty of single colour channels
+  (with the sub-floor trick the channels are scaled down at the floor), and
+  colour temperature ranges apply only to whites sent in colour temperature
+  mode.
 - The inverse mapping of an externally changed lamp is a best estimate; it
   assumes brightness grows with the target and hue goes round the circle in
   order.

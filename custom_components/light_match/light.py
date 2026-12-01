@@ -323,7 +323,12 @@ class CalibratedLight(LightEntity):
     async def async_send_to_source(
         self, command: dict[str, Any], transition: float | None, target: Target | None
     ) -> None:
-        """Send a source command, remembering it to map the state back."""
+        """Send a source command, remembering it to map the state back.
+
+        The command is first moved out of the lamp's noisy ranges (noise
+        killer); the twin keeps reporting the look that was asked for.
+        """
+        command = self._data.quiet(command)
         service_data: dict[str, Any] = {ATTR_ENTITY_ID: self._data.source, **command}
         if transition is not None and self._data.transition_supported():
             service_data[ATTR_TRANSITION] = transition

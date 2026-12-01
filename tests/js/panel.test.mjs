@@ -232,3 +232,66 @@ test("camera card: start, the Chrome-on-Android box when nothing locks, and the 
   assert.ok(html.includes("open this page in Chrome on an Android phone"));
   assert.ok(html.includes("Safari's engine") && html.includes("Try again"));
 });
+
+test("noise killer: range text is parsed, formatted and marked", () => {
+  const { parseRanges, formatRanges, markNoisy } = ctx;
+  assert.deepEqual(JSON.parse(JSON.stringify(parseRanges("1-8, 40 – 45; 60", "brightness"))), { ranges: [[1, 8], [40, 45], [60, 60]], error: null });
+  assert.deepEqual(JSON.parse(JSON.stringify(parseRanges("9-3", "brightness").ranges)), [[3, 9]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(parseRanges("350-10", "hue").ranges)), [[350, 10]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(parseRanges("", "kelvin").ranges)), []);
+  assert.ok(parseRanges("5-200", "brightness").error);
+  assert.ok(parseRanges("abc", "kelvin").error);
+  assert.equal(formatRanges([[1, 8], [60, 60]]), "1-8, 60");
+  // consecutive sweep steps join one range; a gap starts a new one
+  let text = markNoisy("", 3, 1);
+  text = markNoisy(text, 4, 1);
+  text = markNoisy(text, 9, 1);
+  assert.equal(text, "3-4, 9");
+  assert.equal(markNoisy("2700", 2750, 50, "kelvin"), "2700-2750");
+  assert.equal(markNoisy("355", 0, 5, "hue"), "355-0");
+});
+
+test("noise killer card renders the saved ranges and the sweep", async () => {
+  const { Panel, shadow } = loadPanel();
+  const entry = {
+    entry_id: "a", title: "Desk", entity_id: "light.a", make: "Acme", model: "Glow 9", modes: { color: "hs", white: "color_temp" },
+    floor: 0, calibrated: 0, total: 1, behaviour: "smart", device: {}, model_profile: null, min_kelvin: 2200, max_kelvin: 6500,
+    avoid: { brightness: [[1, 8]], hue: [[350, 10]], min_sat: 30 },
+  };
+  const sent = [];
+  const replies = {
+    "light_match/entries": { entries: [entry] },
+    "light_match/settings": null,
+    "light_match/profiles/browse": { mine: [], builtin: [], community: [] },
+    "light_match/groups": { auto: [], manual: [] },
+    "light_match/avoid/set": { avoid: { kelvin: [[2700, 2900]] } },
+    "light_match/profile": {
+      calibrated: 0, total: 1, quick: [], min_kelvin: 2200, max_kelvin: 6500, modes: { color: "hs", white: "color_temp" },
+      cells: [{ key: "white:6500:100", kind: "white", kelvin: 6500, brightness: 100, source: "default", calibrated: false, mode: "color_temp",
+        command: { brightness: 255, color_temp_kelvin: 6500 }, target: { xy: [0.3127, 0.329], relative_output: 1 } }],
+    },
+  };
+  const panel = new Panel();
+  panel._hass = { callWS: async (msg) => { sent.push(msg); return structuredClone(replies[msg.type]); }, states: {} };
+  await panel._init();
+  let html = shadow.innerHTML;
+  for (const text of ["Noise killer", "2 ranges", 'id="avbright" value="1-8"', 'id="avhue" value="350-10"', 'id="avsat" value="30"', "Find the noisy spots", "Seconds per step"]) {
+    assert.ok(html.includes(text), text);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(panel._sweepCommand("brightness", 8, 50))), { brightness: 20 });
+  assert.deepEqual(JSON.parse(JSON.stringify(panel._sweepCommand("kelvin", 2700, 50))), { brightness: 128, color_temp_kelvin: 2700 });
+  assert.deepEqual(JSON.parse(JSON.stringify(panel._sweepCommand("hue", 370, 10))), { brightness: 26, hs_color: [10, 100] });
+  // saving sends the parsed ranges and shows what the integration kept
+  panel._avoidDraft = { brightness: "", kelvin: "2700-2900", hue: "", min_sat: "" };
+  await panel._avoidSave();
+  const save = sent.find((m) => m.type === "light_match/avoid/set");
+  assert.deepEqual(JSON.parse(JSON.stringify(save.avoid)), { kelvin: [[2700, 2900]] });
+  html = shadow.innerHTML;
+  assert.ok(html.includes('id="avkelvin" value="2700-2900"') && html.includes("1 range<"));
+  // a bad range is refused before anything is sent
+  panel._avoidDraft.brightness = "5-500";
+  const before = sent.length;
+  await panel._avoidSave();
+  assert.equal(sent.length, before);
+  assert.ok(shadow.innerHTML.includes("brightness: 5-500: use 0-100"));
+});
