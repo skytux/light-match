@@ -7,7 +7,11 @@ set -eu
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 SRC=${1:-$(mktemp -d)}
 mkdir -p "$SRC"
+SRC=$(cd "$SRC" && pwd)  # docker -v needs an absolute path; a relative one is taken as a volume name
 U="$(id -u):$(id -g)"
+# The last step runs in the test image; build it when it is missing (as scripts/test.sh does).
+docker image inspect light-match-test:latest >/dev/null 2>&1 \
+  || docker build -q -t light-match-test:latest -f "$REPO/scripts/Dockerfile.test" "$REPO" >/dev/null
 docker run --rm --entrypoint sh --user "$U" -e HOME=/tmp \
   -v "$REPO/tools/import:/tools:ro" -v "$SRC:/src" alpine/git:latest /tools/fetch.sh /src
 docker run --rm --user "$U" -e HOME=/tmp -e npm_config_cache=/tmp/npm \

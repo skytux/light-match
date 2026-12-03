@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT))
 
 from profiles import build_index, index_text, profile_files, structural_entry  # noqa: E402
 
-from custom_components.light_match.database import INDEX_FILE, validate_index  # noqa: E402
+from custom_components.light_match.database import INDEX_FILE, profile_id_for, validate_index  # noqa: E402
 
 API = "https://api.github.com"
 CATEGORY = "Lamp profiles"
@@ -188,7 +188,8 @@ def refresh_stats() -> None:
     gh = GitHub(os.environ["GITHUB_TOKEN"], os.environ["GITHUB_REPOSITORY"])
     repo_id, category, nodes = gh.discussions()
     discussions = discussion_stats(nodes)
-    ids = [structural_entry(p)["id"] for p in profile_files()]
+    paths = {profile_id_for(p): p for p in profile_files()}
+    ids = list(paths)
     for pid in ids:
         if pid not in discussions:
             body = (
@@ -197,7 +198,7 @@ def refresh_stats() -> None:
                 f"File: `custom_components/light_match/profiles/{pid}.json`"
             )
             discussions.update(discussion_stats([gh.create_discussion(repo_id, category, pid, body)]))
-    updated = {structural_entry(p)["id"]: last_commit_date(p) for p in profile_files()}
+    updated = {pid: last_commit_date(path) for pid, path in paths.items()}
     stats = merge_stats(ids, discussions, asset_downloads(gh.release_assets()), updated)
     index = build_index(stats)
     validate_index(index)

@@ -85,6 +85,7 @@ def index_text(index: dict | None = None) -> str:
 
 
 def _structure(index: dict) -> list[dict]:
+    """The index entries without their stats fields."""
     return [{k: v for k, v in e.items() if k not in STATS_FIELDS} for e in index.get("profiles", [])]
 
 
@@ -135,12 +136,12 @@ def check() -> list[str]:
             problems.append(f"{pid}: {err}")
             continue
         device = data["device"]
+        group = "imported" if pid.startswith("imported/") else ""
         manufacturers = {norm(device["manufacturer"]), *map(norm, device.get("manufacturer_aliases", []))}
         integrations = tuple(sorted(device.get("integrations") or [])) or ("*",)
         for manufacturer in manufacturers:
             for model in device["models"]:
                 for integration in integrations:
-                    group = "imported" if pid.startswith("imported/") else ""
                     key = (group, manufacturer, norm(model) if model != "*" else "*", integration)
                     if key in seen and seen[key] != pid:
                         problems.append(f"{pid}: model {model!r} is also in {seen[key]}")
@@ -151,6 +152,9 @@ def check() -> list[str]:
 def main() -> int:
     """Run a command."""
     command = sys.argv[1] if len(sys.argv) > 1 else "check"
+    if command not in ("check", "index"):
+        print(__doc__)
+        return 2
     if command == "index":
         INDEX_FILE.write_text(index_text(), encoding="utf-8")
         print(f"wrote {INDEX_FILE.relative_to(ROOT)}")
