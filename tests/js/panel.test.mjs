@@ -295,3 +295,59 @@ test("noise killer card renders the saved ranges and the sweep", async () => {
   assert.equal(sent.length, before);
   assert.ok(shadow.innerHTML.includes("brightness: 5-500: use 0-100"));
 });
+
+test("a lamp whose cells fail to load keeps no stale cells; reset errors and a second camera start are handled", async () => {
+  let cameraCalls = 0;
+  let refuse;
+  const { Panel, shadow } = loadPanel({
+    navigator: { mediaDevices: { getUserMedia: () => { cameraCalls++; return new Promise((_, reject) => (refuse = reject)); } } },
+  });
+  const entry = (id, title) => ({
+    entry_id: id, title, entity_id: `light.${id}`, make: "Acme", model: "Glow 9", modes: { color: "hs", white: "color_temp" },
+    floor: 0, calibrated: 0, total: 1, behaviour: "smart", device: {}, model_profile: null,
+  });
+  const replies = {
+    "light_match/entries": { entries: [entry("a", "Desk"), entry("b", "Hall")] },
+    "light_match/settings": null,
+    "light_match/profiles/browse": { mine: [], builtin: [], community: [] },
+    "light_match/groups": { auto: [], manual: [] },
+    "light_match/profile": {
+      calibrated: 0, total: 1, quick: ["white:6500:100"], min_kelvin: 2200, max_kelvin: 6500, modes: { color: "hs", white: "color_temp" },
+      cells: [{ key: "white:6500:100", kind: "white", kelvin: 6500, brightness: 100, source: "default", calibrated: false, mode: "color_temp",
+        command: { brightness: 255, color_temp_kelvin: 6500 }, target: { xy: [0.3127, 0.329], relative_output: 1 } }],
+    },
+  };
+  const panel = new Panel();
+  panel._hass = {
+    callWS: async (msg) => {
+      if (msg.type === "light_match/cell/reset") throw new Error("busy");
+      if (msg.type === "light_match/profile" && msg.entry_id === "b") throw new Error("gone");
+      return structuredClone(replies[msg.type]);
+    },
+    states: {},
+  };
+  await panel._init();
+  assert.equal(panel._cell.key, "white:6500:100");
+
+  // a failed reset is reported, not thrown
+  await panel._reset(false);
+  assert.equal(panel._message, "Not reset: busy");
+
+  // switching to a lamp whose cells do not load leaves no cells of the old lamp to save
+  await assert.rejects(panel._selectEntry("b"));
+  assert.equal(panel._profile, null);
+  assert.equal(panel._cell, null);
+  panel._quick = true;
+  assert.equal(panel._order().length, 0);
+  panel._render();
+  assert.ok(shadow.innerHTML.includes("The cells of this lamp are not loaded."));
+  assert.ok(!shadow.innerHTML.includes('id="save"'));
+
+  // a second tap on Start camera while the first waits opens no second stream
+  const first = panel._camStart();
+  await panel._camStart();
+  refuse(Object.assign(new Error("denied"), { name: "NotAllowedError" }));
+  await first;
+  assert.equal(cameraCalls, 1);
+  assert.ok(panel._camError);
+});
