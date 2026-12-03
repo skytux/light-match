@@ -28,7 +28,6 @@ from .formats import (
     CALIBRATION_SCHEMA,
     FORMAT_VERSION,
     NOTES,
-    NewerFormatError,
     good_practice,
     is_newer,
     migrate,
@@ -73,6 +72,11 @@ METHOD_RANK = {
 }
 CAMERA_ABSOLUTE_RANK = 22
 
+DISCUSSIONS_URL = "https://github.com/skytux/light-match/discussions/categories/lamp-profiles"
+
+TARGET_REFERENCE = "lm-ref-1"
+TARGET_HOUSE = "house"
+
 
 def method_rank(data: dict[str, Any]) -> int:
     """How much a profile's method is trusted (camera without a reference lamp below one with)."""
@@ -81,10 +85,6 @@ def method_rank(data: dict[str, Any]) -> int:
         return CAMERA_ABSOLUTE_RANK
     return METHOD_RANK[method]
 
-DISCUSSIONS_URL = "https://github.com/skytux/light-match/discussions/categories/lamp-profiles"
-
-TARGET_REFERENCE = "lm-ref-1"
-TARGET_HOUSE = "house"
 
 # Philips Hue colour gamuts (CIE xy of the red, green and blue corners).
 # Source: Philips Hue developer documentation, as published in the MIT
@@ -112,6 +112,7 @@ GAMUT_SCHEMA = vol.Any(
     vol.In(list(NAMED_GAMUTS)),
     vol.Schema({vol.Required("red"): _xy, vol.Required("green"): _xy, vol.Required("blue"): _xy}),
 )
+
 
 def _output_curve(value: Any) -> list[list[float]]:
     """[[brightness 1-255, relative output 0-1], ...]: brightness rising, output not falling."""
@@ -312,9 +313,7 @@ def validate_db_profile(data: Any) -> dict[str, Any]:
     """Validate a database profile; return the cleaned copy (in the current format) or raise vol.Invalid."""
     try:
         current = migrate(data)
-    except NewerFormatError as err:
-        raise vol.Invalid(str(err)) from err
-    except ValueError as err:
+    except ValueError as err:  # also NewerFormatError
         raise vol.Invalid(str(err)) from err
     return DB_PROFILE_SCHEMA(current)
 
@@ -464,7 +463,8 @@ class ModelProfile:
             return 0
         integration_bonus = 1 if device.integration and device.integration in dev["integrations"] else 0
         models = {norm(m) for m in dev["models"]}
-        if {norm(device.model), norm(device.model_id)} & models - {""}:
+        # a generic "*" normalises to "", which must not match a device without a model
+        if {norm(device.model), norm(device.model_id)} & (models - {""}):
             return 10 + integration_bonus
         if self.generic:
             return 1 + integration_bonus
