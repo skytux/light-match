@@ -120,9 +120,9 @@ def lumens_from_text(text: str | None) -> int | None:
     """The lumen figure in a product description ('... 806 lm'); the highest when several.
 
     A figure written with a thousands separator ('1,100 lm') is skipped rather
-    than read as its last digits.
+    than read as its last digits; a comma after a word ('9W,806lm') still counts.
     """
-    found = re.findall(r"(?<![\d.,])(\d{2,5}(?:/\d{2,5})*)\s?lm\b", text or "", re.I)
+    found = re.findall(r"(?<!\d)(?<!\d[.,])(\d{2,5}(?:/\d{2,5})*)\s?lm\b", text or "", re.I)
     values = [int(v) for group in found for v in group.split("/")]
     return max(values) if values else None
 

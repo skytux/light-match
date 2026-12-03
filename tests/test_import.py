@@ -68,6 +68,7 @@ def test_lumens_and_kelvin_helpers() -> None:
     assert importer.lumens_from_text("Hue white and color ambiance E26/E27 (800/806 lm)") == 806
     assert importer.lumens_from_text("Smart bulb") is None
     assert importer.lumens_from_text("Bulb 1,100 lm") is None  # not read as 100 lm
+    assert importer.lumens_from_text("E27 9W,806lm") == 806  # a comma after a word is no separator
     assert importer.kelvin(153) == 6540 and importer.kelvin(500) == 2000
 
 
