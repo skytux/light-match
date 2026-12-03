@@ -17,6 +17,7 @@ from ``homeassistant.util.color`` so it can be tested on its own.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import math
 from typing import Any
@@ -101,7 +102,8 @@ class SourceCaps:
         if y <= y_rel:
             l_rel = lightness(y_rel)
             return b_rel * level / l_rel if l_rel > _EPS else b_rel
-        for (b0, y0), (b1, y1) in zip(points[first - 1 :], points[first:], strict=False):
+        # y is above the first trustworthy point, so the search starts there
+        for (b0, y0), (b1, y1) in zip(points[first:], points[first + 1 :], strict=False):
             if y0 <= y <= y1:
                 return b0 + (b1 - b0) * ((y - y0) / (y1 - y0) if y1 - y0 > _EPS else 1.0)
         return 255.0
@@ -217,11 +219,8 @@ def parse_cell_key(key: str) -> tuple[str, str, float]:
         level_f = float(level)
     except ValueError as err:
         raise ValueError(f"bad cell key {key!r}") from err
-    if kind == KIND_COLOR and anchor in COLOR_ANCHORS or kind == KIND_WHITE and anchor.isdigit():
-        pass
-    else:
-        raise ValueError(f"bad cell key {key!r}")
-    if level_f not in BRIGHTNESS_LEVELS:
+    anchor_ok = anchor in COLOR_ANCHORS if kind == KIND_COLOR else kind == KIND_WHITE and anchor.isdigit()
+    if not anchor_ok or level_f not in BRIGHTNESS_LEVELS:
         raise ValueError(f"bad cell key {key!r}")
     return kind, anchor, level_f
 
@@ -346,6 +345,11 @@ def _normalise(values: tuple[float, ...], mode: str) -> tuple[float, ...]:
     if top <= 0:
         return _white_ratios(mode)
     return tuple(v / top for v in values)
+
+
+def _known_mode(value: Any) -> str | None:
+    """A mode name from imported data, or None when it is not one this module knows."""
+    return value if isinstance(value, str) and value in MODE_ATTR else None
 
 
 def _command_mode(cmd: dict[str, Any], modes: list[str]) -> str | None:
@@ -501,38 +505,42 @@ def validate_command(cmd: Any, mode: str) -> dict[str, Any]:
         raise ValueError("command must be an object")
     try:
         brightness = int(cmd["brightness"])
-    except (KeyError, TypeError, ValueError) as err:
+    except (KeyError, TypeError, ValueError, OverflowError) as err:
         raise ValueError("command needs a brightness 1-255") from err
     if not 1 <= brightness <= 255:
         raise ValueError("brightness must be 1-255")
     clean: dict[str, Any] = {"brightness": brightness}
-    attr = MODE_ATTR.get(mode)
-    if mode not in MODE_ATTR:
+    if not isinstance(mode, str) or mode not in MODE_ATTR:
         raise ValueError(f"unknown mode {mode!r}")
+    attr = MODE_ATTR[mode]
     if attr is None:
         return clean
     if attr not in cmd:
         raise ValueError(f"command needs {attr}")
     value = cmd[attr]
-    if mode in CHANNEL_MODES:
-        if not isinstance(value, (list, tuple)) or len(value) != CHANNEL_MODES[mode]:
-            raise ValueError(f"{attr} needs {CHANNEL_MODES[mode]} values")
-        channels = [int(v) for v in value]
-        if any(not 0 <= v <= 255 for v in channels) or max(channels) == 0:
-            raise ValueError(f"{attr} values must be 0-255, not all 0")
-        clean[attr] = channels
-    elif mode == "hs":
-        if not isinstance(value, (list, tuple)) or len(value) != 2:
-            raise ValueError("hs_color needs [hue, saturation]")
-        hue, sat = float(value[0]), float(value[1])
-        if not 0 <= hue <= 360 or not 0 <= sat <= 100:
-            raise ValueError("hue must be 0-360 and saturation 0-100")
-        clean[attr] = [hue % 360, sat]
-    else:
-        kelvin = int(value)
-        if not 1000 <= kelvin <= 20000:
-            raise ValueError("color_temp_kelvin must be 1000-20000")
-        clean[attr] = kelvin
+    # callers only catch ValueError, so a value of the wrong type (null, a list) must raise it too
+    try:
+        if mode in CHANNEL_MODES:
+            if not isinstance(value, (list, tuple)) or len(value) != CHANNEL_MODES[mode]:
+                raise ValueError(f"{attr} needs {CHANNEL_MODES[mode]} values")
+            channels = [int(v) for v in value]
+            if any(not 0 <= v <= 255 for v in channels) or max(channels) == 0:
+                raise ValueError(f"{attr} values must be 0-255, not all 0")
+            clean[attr] = channels
+        elif mode == "hs":
+            if not isinstance(value, (list, tuple)) or len(value) != 2:
+                raise ValueError("hs_color needs [hue, saturation]")
+            hue, sat = float(value[0]), float(value[1])
+            if not 0 <= hue <= 360 or not 0 <= sat <= 100:
+                raise ValueError("hue must be 0-360 and saturation 0-100")
+            clean[attr] = [hue % 360, sat]
+        else:
+            kelvin = int(value)
+            if not 1000 <= kelvin <= 20000:
+                raise ValueError("color_temp_kelvin must be 1000-20000")
+            clean[attr] = kelvin
+    except (TypeError, OverflowError) as err:
+        raise ValueError(f"{attr} has a value of the wrong type") from err
     return clean
 
 
@@ -565,7 +573,8 @@ def convert_command(cmd: dict[str, Any], src_mode: str, dst_mode: str, caps: Sou
         hue, sat = color_util.color_RGB_to_hs(*rgb)
         return point_to_command(Point("hs", point.level, (hue, sat)), caps.floor)
     channels = _normalise(tuple(float(c) for c in _rgb_to_channels(rgb, dst_mode, caps)), dst_mode)
-    return point_to_command(Point(dst_mode, point.level, channels), caps.floor)
+    # the sub-floor trick only on a lamp that dims its channels at the floor
+    return point_to_command(Point(dst_mode, point.level, channels), caps.floor, caps.subfloor)
 
 
 # ---------------------------------------------------------------------------
@@ -740,12 +749,13 @@ class Profile:
             key = cell_key(kind, anchor_name, lvl)
             cmd = self._layer(self.cells, key)
             mode = self.cell_mode(key)
-            if cmd is None or mode is None:
+            # only cells in this cell's mode: a white row can mix colour-LED and ct cells
+            if cmd is None or mode != base.mode:
                 continue
             dist = abs(lightness(lvl / 100) - lightness(level / 100))
             if nearest is None or dist < nearest[0]:
-                nearest = (dist, command_to_point(cmd, mode))
-        if nearest is not None and nearest[1].mode == base.mode:
+                nearest = (dist, command_to_point(cmd, base.mode))
+        if nearest is not None:
             color = nearest[1].color
         ratio = self._correction_at(kind, level)
         new_level = luminance(lightness(base.level / 255) * ratio) * 255
@@ -768,17 +778,18 @@ class Profile:
             except ValueError:
                 skipped += 1
                 continue
-            src = cell_modes.get(key) or modes.get(kind)
+            src = _known_mode(cell_modes.get(key) or modes.get(kind))
             # a white shown with the colour LEDs was stored in the colour mode
-            if isinstance(cmd, dict) and src in MODE_ATTR and MODE_ATTR[src] not in cmd and MODE_ATTR[src] is not None:
-                src = modes.get(KIND_COLOR, src)
+            src_attr = MODE_ATTR.get(src) if src is not None else None
+            if isinstance(cmd, dict) and src_attr is not None and src_attr not in cmd:
+                src = _known_mode(modes.get(KIND_COLOR, src))
             if kind == KIND_WHITE and not self.identity and key in valid:
                 # a white keeps the mode it was calibrated in when this lamp has it
                 allowed = self.white_modes(float(anchor))
                 dst = src if src in allowed else self.default_white_mode(float(anchor), level)
             else:
                 dst = self.cell_mode(key)
-            if key not in valid or dst is None or src not in MODE_ATTR:
+            if key not in valid or dst is None or src is None:
                 skipped += 1
                 continue
             try:
@@ -786,8 +797,8 @@ class Profile:
                 if kind == KIND_WHITE and dst == "color_temp" and src != dst:
                     # a white made with the colour LEDs: the cell's colour temperature at its level
                     k = max(self.caps.min_kelvin, min(self.caps.max_kelvin, float(anchor)))
-                    level = command_to_point(clean, src).level
-                    result = point_to_command(Point(dst, level, (1e6 / k,)), self.caps.floor)
+                    light = command_to_point(clean, src).level
+                    result = point_to_command(Point(dst, light, (1e6 / k,)), self.caps.floor)
                 else:
                     result = convert_command(clean, src, dst, self.caps)
                 if result is None:
@@ -799,12 +810,10 @@ class Profile:
 
     # -- cells ---------------------------------------------------------------
 
-    def mode_for(self, kind: str, anchor: str | float | None = None) -> str | None:
-        """The command mode of colour or white cells (of one white, given its kelvin)."""
+    def mode_for(self, kind: str) -> str | None:
+        """The lamp's command mode for colour or white cells (see cell_mode for one cell)."""
         if kind == KIND_COLOR:
             return self.caps.color_mode
-        if anchor is not None and not self.identity:
-            return self.caps.white_mode_at(float(anchor))
         return self.caps.white_mode
 
     @property
@@ -1134,11 +1143,9 @@ class Profile:
         level = float(brightness)
         mode = self.caps.color_mode
         if mode in CHANNEL_MODES and state.get(MODE_ATTR[mode]) and color_mode == mode:
-            channels = state[MODE_ATTR[mode]]
-            top = max(channels) if channels else 255
-            level = level * top / 255
+            level = level * max(state[MODE_ATTR[mode]]) / 255
         hs = state.get("hs_color")
-        if color_mode == "color_temp" or (color_mode in ("brightness", "white", "onoff") or hs is None):
+        if color_mode in ("color_temp", "brightness", "white", "onoff") or hs is None:
             kelvin = state.get("color_temp_kelvin")
             return self._inverse_white(level, float(kelvin) if kelvin else None)
         hue, sat = float(hs[0]), float(hs[1])
@@ -1160,7 +1167,7 @@ class Profile:
             return self._inverse_white(level, None)
         return self._inverse_color(level, hue, sat)
 
-    def _solve_brightness(self, make: Any, level: float) -> float:
+    def _solve_brightness(self, make: Callable[[float], Target], level: float) -> float:
         """Find the target brightness whose forward level matches level."""
         if self.forward_point(make(100.0)).level <= level:
             return 100.0
@@ -1187,8 +1194,6 @@ class Profile:
                 return abs(point.color[0] - actual) + 1e-4 * abs(1e6 / k - actual)
 
             target_k = _scan(dist, kelvins[0], kelvins[-1])
-        elif len(kelvins) == 1:
-            target_k = float(kelvins[0])
         b = self._solve_brightness(lambda x: Target(KIND_WHITE, x, kelvin=target_k), level)
         return Target(KIND_WHITE, b, kelvin=round(target_k))
 
@@ -1328,7 +1333,9 @@ def _hs_distance(h0: float, s0: float, h1: float, s1: float) -> float:
     return math.hypot(s0 * math.cos(a0) - s1 * math.cos(a1), s0 * math.sin(a0) - s1 * math.sin(a1))
 
 
-def _scan(func: Any, low: float, high: float, steps: int = 60, circular: bool = False) -> float:
+def _scan(
+    func: Callable[[float], float], low: float, high: float, steps: int = 60, circular: bool = False
+) -> float:
     """Minimise func over [low, high]: a coarse scan, then two refinements."""
     best_x, best = low, math.inf
     span = high - low
