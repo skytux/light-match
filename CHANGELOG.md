@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.1 - 2026-12-03
+
+Code review, bug fixes and cleanup (review agents per part, each checked by a second agent).
+
+- Commands with wrong-type values (an empty hue, a list as Kelvin, an endless brightness) give a clear error instead of a crash; importing a profile with a bad mode skips that cell instead of failing; channel conversion follows a model profile that says no sub-floor trick; an inferred cell takes its tint from a cell in the same mode.
+- Turning the online profiles off makes the twins re-read their profiles at once. Sharing reads the lamp's colour modes from the entity registry when the lamp has no state yet.
+- Setup: a calibration made with the camera no longer crashes the add and options screens. The online update stops cleanly when turned off while it runs. The library list survives a profile of an unknown newer shape.
+- Panel: switching lamps clears the old grid and shows a load error; Reset shows its error; the full-screen colour patch survives a redraw; the camera cannot be started twice and stops when the panel is left; GitHub sign-in checks no longer overlap; the Online box shows the real setting after a failed change.
+- Import tools: "1,100 lm" is read as 1100, CSV files with a byte order mark load, a model id listed twice no longer drops the profile, odd colour temperature ranges are skipped, run.sh takes a relative sources folder.
+- Cleanup and small refactors; new tests.
+
 ## 0.9.0 - 2026-12-01
 
 - Noise killer: per lamp, brightness (% of the lamp's brightness), colour temperature (K) and hue (degrees, wrapping, with an optional saturation floor) ranges to keep the lamp out of, for bulbs that buzz or whine at some PWM duties. Applied to the command sent to the real lamp after calibration: a value inside a range moves to the nearest value just outside it, a brightness never to off (a range from 1 % moves up), a colour temperature stays within the lamp's range. The twin keeps reporting what was asked for. Off by default.
