@@ -133,6 +133,9 @@ async def test_library_keeps_newer_read_only_and_converts_old(hass: HomeAssistan
     assert not Library.summary(converted)["convertible"]
     with pytest.raises(NewerFormatError):
         await lib.async_convert(new["id"])
+    # a newer format may reshape its parts; the list must still show it
+    odd = await lib.async_add({**NEWER, "modes": ["hs"], "cells": ["red-20"]})
+    assert Library.summary(odd)["modes"] == {} and Library.summary(odd)["cells"] == 0
     newer_db = ModelProfile("acme/new", accept_db_profile(_db_data(format_version=9))[0], "online", True)
     sections = browse(lib, {}, [newer_db])
     assert sections["community"][0]["read_only"]

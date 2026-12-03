@@ -28,12 +28,22 @@ from .const import (
 )
 
 
+# How each provenance method reads in the profile select.
+METHOD_LABELS = {
+    "spec": "spec-based",
+    "imported": "imported, partly calibrated",
+    "by_eye": "calibrated by eye",
+    "lux_meter": "measured with a lux meter",
+    "colorimeter": "measured with a colorimeter",
+    "camera": "rough camera calibration",
+}
+
+
 def _describe(prof: Any) -> str:
+    """A model profile as one line: name, method and whether it is verified."""
     prov = prof.data["provenance"]
-    method = {"spec": "spec-based", "by_eye": "calibrated by eye", "lux_meter": "measured with a lux meter",
-              "colorimeter": "measured with a colorimeter",
-              "imported": "imported, partly calibrated"}[prov["method"]]
-    verified = "verified" if prov["verified"] else "unverified"
+    method = METHOD_LABELS.get(prov["method"], prov["method"])
+    verified = "verified" if prov.get("verified") else "unverified"
     return f"{prof.name} ({method}, {verified})"
 
 

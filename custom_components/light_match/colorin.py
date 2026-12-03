@@ -38,7 +38,6 @@ from homeassistant.util.color import color_RGB_to_hs, color_xy_to_hs
 
 from .const import TWIN_MAX_KELVIN, TWIN_MIN_KELVIN
 
-INPUT_MODES = ("rgb", "rgbw", "rgbww", "xy")
 CHANNELS = {"rgb": 3, "rgbw": 4, "rgbww": 5}
 
 WW_KELVIN = 2200  # the warm white channel of rgbww (HA assumes the twin's min colour temperature, 2200 K)

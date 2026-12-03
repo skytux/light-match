@@ -139,6 +139,9 @@ class Library:
             version = format_version(prof)
         except ValueError:
             version = 1
+        # a newer format is kept as it is, so its parts may not have the shapes read here
+        cells = prof.get("cells")
+        modes = prof.get("modes")
         return {
             "id": item["id"],
             "name": item["name"],
@@ -146,8 +149,8 @@ class Library:
             "model": item.get("model"),
             "date": item.get("date"),
             "source": item.get("source"),
-            "cells": len(prof.get("cells") or {}) if isinstance(prof.get("cells"), dict) else 0,
-            "modes": {k: v for k, v in (prof.get("modes") or {}).items() if k != "cells"},
+            "cells": len(cells) if isinstance(cells, dict) else 0,
+            "modes": {k: v for k, v in modes.items() if k != "cells"} if isinstance(modes, dict) else {},
             "format_version": version,
             "read_only": version > FORMAT_VERSION,
             "convertible": version <= FORMAT_VERSION and version < written_format(prof),

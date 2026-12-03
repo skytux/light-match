@@ -26,6 +26,7 @@ from typing import Any
 
 from homeassistant.util import color as color_util
 
+from . import colorin
 from .const import COLOR_ANCHORS
 from .database import NAMED_GAMUTS, TARGET_HOUSE, TARGET_REFERENCE
 from .profile import KIND_COLOR, Target, cell_key, cell_target, luminance
@@ -38,18 +39,8 @@ __all__ = ["REFERENCE_ID", "TARGET_HOUSE", "planck_xy", "reference_command", "ta
 
 
 def planck_xy(kelvin: float) -> tuple[float, float]:
-    """xy of the Planckian locus (Kim et al. cubic approximation, 1667-25000 K)."""
-    t = min(max(float(kelvin), 1667.0), 25000.0)
-    if t <= 4000:
-        x = -0.2661239e9 / t**3 - 0.2343589e6 / t**2 + 0.8776956e3 / t + 0.179910
-    else:
-        x = -3.0258469e9 / t**3 + 2.1070379e6 / t**2 + 0.2226347e3 / t + 0.240390
-    if t <= 2222:
-        y = -1.1063814 * x**3 - 1.34811020 * x**2 + 2.18555832 * x - 0.20219683
-    elif t <= 4000:
-        y = -0.9549476 * x**3 - 1.37418593 * x**2 + 2.09137015 * x - 0.16748867
-    else:
-        y = 3.0817580 * x**3 - 5.87338670 * x**2 + 3.75112997 * x - 0.37001483
+    """xy of the Planckian locus (Kim et al. cubic approximation, 1667-25000 K), to 4 decimals."""
+    x, y = colorin.planck_xy(kelvin)
     return round(x, 4), round(y, 4)
 
 

@@ -219,6 +219,7 @@ class CalibratedLight(LightEntity):
         return (self._target.hue, self._target.sat)
 
     def _echo(self, mode: ColorMode) -> tuple[Any, ...] | None:
+        """The colour input as sent when it was given in this mode (xy as floats, channels as ints)."""
         if self._input is None or self._input[0] != mode:
             return None
         values = self._input[1]
