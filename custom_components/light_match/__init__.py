@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 import logging
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.components.light import LightEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant, callback
@@ -116,8 +117,7 @@ class LightMatchData:
         if self.avoid:
             stored["avoid"] = self.avoid
         await self.store.async_save(stored)
-        for listener in list(self._listeners):
-            listener()
+        self.refresh()
 
     @callback
     def refresh(self) -> None:
@@ -187,19 +187,22 @@ class LightMatchData:
         state = self.hass.states.get(self.source)
         if state is None:
             return True
-        return bool(int(state.attributes.get("supported_features", 0)) & 32)
+        return bool(int(state.attributes.get("supported_features", 0)) & LightEntityFeature.TRANSITION)
 
-    def caps(self) -> SourceCaps:
-        """The source's capabilities from its state, else the registry."""
-        attrs = self._caps_attrs
-        if not attrs:
+    def _capability_attrs(self) -> dict[str, Any]:
+        """The source's capability attributes: its last known state, else the entity registry."""
+        if not self._caps_attrs:
             state = self.hass.states.get(self.source)
             if state is not None and state.attributes.get("supported_color_modes"):
                 self.remember_capabilities(dict(state.attributes))
-                attrs = self._caps_attrs
-        if not attrs:
-            reg = self._registry_entry()
-            attrs = dict(reg.capabilities or {}) if reg else {}
+        if self._caps_attrs:
+            return self._caps_attrs
+        reg = self._registry_entry()
+        return dict(reg.capabilities or {}) if reg else {}
+
+    def caps(self) -> SourceCaps:
+        """The source's capabilities from its state, else the registry."""
+        attrs = self._capability_attrs()
         mcaps, origin = self.model_capabilities()
 
         def measured(key: str) -> bool:
@@ -281,7 +284,8 @@ class LightMatchData:
             self.cells = {}
         else:
             had = self.cells.pop(key, None) is not None
-        await self.async_save()
+        if had:
+            await self.async_save()
         return had
 
     def export(
@@ -304,6 +308,10 @@ class LightMatchData:
             meta["make"] = make
         meta.update(self.calibration_meta())
         return self.profile().to_json(model, meta=meta)
+
+    def own_profile_json(self) -> dict[str, Any]:
+        """The user's own cells with the calibration details, as exported JSON."""
+        return self.profile().to_json(meta=self.calibration_meta())
 
     def calibration_meta(self) -> dict[str, Any]:
         """The calibration details and notes that go into exported files."""
@@ -332,7 +340,7 @@ class LightMatchData:
     def share_capabilities(self) -> dict[str, Any]:
         """What Home Assistant knows of the lamp, for a shared profile."""
         caps = self.caps()
-        modes = self._caps_attrs.get("supported_color_modes") or []
+        modes = self._capability_attrs().get("supported_color_modes") or []
         out: dict[str, Any] = {"color_modes": sorted(str(m) for m in modes)}
         if caps.white_mode == "color_temp":
             out["min_kelvin"], out["max_kelvin"] = caps.min_kelvin, caps.max_kelvin
@@ -343,7 +351,7 @@ class LightMatchData:
     def share(self, reference: str | None = None, **contributor: Any) -> dict[str, Any]:
         """The portable profile of the user's own cells."""
         return portable_profile(
-            self.profile().to_json(meta=self.calibration_meta()),
+            self.own_profile_json(),
             self.device_info(),
             self.share_capabilities(),
             self.share_target(reference),
@@ -379,7 +387,7 @@ class LightMatchData:
         """Reuse another twin's calibrated cells, converted like an import."""
         if not source.cells:
             raise ValueError("That lamp has no calibrated cells to copy")
-        return await self.async_import(source.profile().to_json(meta=source.calibration_meta()), merge)
+        return await self.async_import(source.own_profile_json(), merge)
 
     async def async_import_curve(self, curve: dict[Any, Any]) -> int:
         """Fill uncalibrated cells from a brightness curve (e.g. Lightener)."""

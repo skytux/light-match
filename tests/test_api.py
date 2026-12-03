@@ -378,3 +378,13 @@ async def test_copy_calibration_needs_admin(hass: HomeAssistant, sources, hass_w
         {"type": f"{DOMAIN}/profile/copy", "entry_id": target.entry_id, "from_entry_id": source.entry_id}
     )
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
+
+
+async def test_share_capabilities_fall_back_to_registry(hass: HomeAssistant, sources) -> None:
+    """A lamp whose state was never seen still shares the colour modes the registry knows."""
+    entry = await add_twin(hass, "light.bulb_rgbw")
+    data = entry.runtime_data
+    hass.states.async_remove("light.bulb_rgbw")
+    await hass.async_block_till_done()
+    data._caps_attrs = {}
+    assert data.share_capabilities()["color_modes"] == ["color_temp", "rgbw"]

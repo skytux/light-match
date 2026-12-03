@@ -74,7 +74,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
 
 def _summary(data: LightMatchData) -> dict[str, Any]:
     caps = data.caps()
-    total = len(grid_cells(caps))
+    grid_keys = {c["key"] for c in grid_cells(caps)}
     make, model_name = make_model(data)
     model = data.model_profile()
     return {
@@ -95,8 +95,8 @@ def _summary(data: LightMatchData) -> dict[str, Any]:
         "min_kelvin": caps.min_kelvin,
         "max_kelvin": caps.max_kelvin,
         "floor": caps.floor,
-        "calibrated": len([k for k in data.cells if k in {c["key"] for c in grid_cells(caps)}]),
-        "total": total,
+        "calibrated": len(grid_keys.intersection(data.cells)),
+        "total": len(grid_keys),
         "calibration": data.calibration,
         "notes": data.notes,
         "avoid": data.avoid,
@@ -429,6 +429,8 @@ async def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict[str, A
     """Turn the online profile update on or off."""
     updater = online_updater(hass)
     await updater.async_set_enabled(msg["online_update"])
+    # turning it off drops the online profiles; the twins re-read the source through what is left
+    _refresh_twins(hass)
     connection.send_result(msg["id"], updater.status())
 
 
@@ -447,6 +449,7 @@ async def ws_profiles_update(hass: HomeAssistant, connection: Any, msg: dict[str
 
 
 def _refresh_twins(hass: HomeAssistant) -> None:
+    """Tell every twin its model profile may have changed."""
     for entry in loaded_entries(hass):
         entry.runtime_data.refresh()
 
@@ -464,7 +467,7 @@ def _source_profile(hass: HomeAssistant, msg: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("no such lamp to copy from")
         if not source.cells:
             raise ValueError("that lamp has no calibrated cells to copy")
-        return source.profile().to_json(meta=source.calibration_meta())
+        return source.own_profile_json()
     if "library_id" in msg:
         item = library(hass).get(msg["library_id"])
         if item is None:
