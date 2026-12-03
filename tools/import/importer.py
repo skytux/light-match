@@ -45,7 +45,6 @@ DEFAULT_OUT = ROOT / "custom_components" / "light_match" / "profiles" / "importe
 # Brightness points kept from a power table (roughly even in perceived brightness).
 CURVE_POINTS = (1, 3, 5, 8, 13, 20, 26, 33, 41, 51, 64, 77, 92, 110, 128, 150, 175, 200, 228, 255)
 FLOOR_MIN = 16  # a flat start shorter than this is measurement resolution, not a floor
-DATE = "2026-11-22"
 
 SOURCES: dict[str, dict[str, str]] = {
     "powercalc": {
@@ -118,8 +117,12 @@ def kelvin(mired: float) -> int:
 
 
 def lumens_from_text(text: str | None) -> int | None:
-    """The lumen figure in a product description ('... 806 lm'); the highest when several."""
-    found = re.findall(r"(\d{2,5}(?:/\d{2,5})*)\s?lm\b", text or "", re.I)
+    """The lumen figure in a product description ('... 806 lm'); the highest when several.
+
+    A figure written with a thousands separator ('1,100 lm') is skipped rather
+    than read as its last digits; a comma after a word ('9W,806lm') still counts.
+    """
+    found = re.findall(r"(?<!\d)(?<!\d[.,])(\d{2,5}(?:/\d{2,5})*)\s?lm\b", text or "", re.I)
     values = [int(v) for group in found for v in group.split("/")]
     return max(values) if values else None
 
@@ -147,7 +150,7 @@ def read_lut(path: Path) -> list[dict[str, str]]:
     raw = path.read_bytes()
     if path.suffix == ".gz":
         raw = gzip.decompress(raw)
-    return list(csv.DictReader(io.StringIO(raw.decode("utf-8"))))
+    return list(csv.DictReader(io.StringIO(raw.decode("utf-8-sig"))))
 
 
 def bri_to_watt(rows: list[dict[str, str]]) -> tuple[list[tuple[int, float]], list[int] | None]:
@@ -250,8 +253,8 @@ def load_powercalc(src: Path) -> list[dict[str, Any]]:
                 if (folder / name).exists():
                     lut = folder / name
                     break
-            model = {k: v for k, v in model.items() if k != "authors"}  # no names or emails
-            out.append({"manufacturer": manufacturer, "model": model, "lut": lut})
+            public = {k: v for k, v in model.items() if k != "authors"}  # no names or emails
+            out.append({"manufacturer": manufacturer, "model": public, "lut": lut})
     return out
 
 
@@ -322,7 +325,11 @@ def load_yeelight(src: Path) -> dict[str, dict[str, Any]]:
         return {}
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in tree.body:
-        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "_MODEL_SPECS" for t in node.targets):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Dict)
+            and any(getattr(t, "id", "") == "_MODEL_SPECS" for t in node.targets)
+        ):
             out: dict[str, dict[str, Any]] = {}
             for key, value in zip(node.value.keys, node.value.values, strict=False):
                 if not isinstance(key, ast.Constant) or not isinstance(value, ast.Dict):
@@ -331,9 +338,10 @@ def load_yeelight(src: Path) -> dict[str, dict[str, Any]]:
                     if isinstance(k, ast.Constant) and k.value == "color_temp":
                         try:
                             ct = ast.literal_eval(v)
-                        except ValueError:
-                            break
-                        out[key.value] = {"kelvin": [int(ct["min"]), int(ct["max"])]}
+                            out[key.value] = {"kelvin": [int(ct["min"]), int(ct["max"])]}
+                        except (ValueError, TypeError, KeyError):
+                            pass  # not a plain {"min": .., "max": ..}: skip this model
+                        break
             return out
     return {}
 
@@ -368,6 +376,27 @@ def z2m_modes(light: dict[str, Any]) -> list[str]:
     return modes
 
 
+def powercalc_ids(model: dict[str, Any]) -> list[str]:
+    """A Powercalc model's own ids: its id, aliases and legacy ids."""
+    return [model["id"], *(model.get("aliases") or []), *(model.get("legacy_ids") or [])]
+
+
+def profile_skeleton(
+    name: str, device: dict[str, Any], caps: dict[str, Any], notes: str, imports: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """An imported profile with the fields every imported profile shares."""
+    return {
+        "format": "light_match_profile",
+        "version": 2,
+        "revision": 1,
+        "name": name,
+        "license": "CC-BY-4.0",
+        "device": device,
+        "capabilities": caps,
+        "provenance": {"method": "imported", "verified": False, "notes": notes, "imports": imports},
+    }
+
+
 def build_powercalc_profile(
     entry: dict[str, Any],
     z2m: dict[str, list[dict[str, Any]]],
@@ -377,8 +406,7 @@ def build_powercalc_profile(
     """One imported profile for a Powercalc light; returns (profile, notes for the log)."""
     manu, model = entry["manufacturer"], entry["model"]
     log: list[str] = []
-    ids = [model["id"], *(model.get("aliases") or []), *(model.get("legacy_ids") or [])]
-    models: list[str] = list(dict.fromkeys(i for i in ids if i))
+    models: list[str] = list(dict.fromkeys(i for i in powercalc_ids(model) if i))
     imports: list[dict[str, Any]] = []
     caps: dict[str, Any] = {}
     pc_fields = ["models"]
@@ -426,7 +454,7 @@ def build_powercalc_profile(
         if "color_modes" not in caps:
             caps["color_modes"] = sorted(z2m_modes(light))
             fields.append("color_modes")
-        if light.get("color_temp") and "min_kelvin" not in caps:
+        if light.get("color_temp") and all(light["color_temp"]) and "min_kelvin" not in caps:
             lo, hi = light["color_temp"]
             caps["min_kelvin"], caps["max_kelvin"] = kelvin(hi), kelvin(lo)
             fields += ["min_kelvin", "max_kelvin"]
@@ -467,26 +495,18 @@ def build_powercalc_profile(
     aliases = {norm(a): a for a in [manu["name"], *(manu.get("aliases") or [])] if a and norm(a) != norm(shown)}
     if manu["dir_name"] == "signify":
         aliases.setdefault(norm(HUE_MANUFACTURER), HUE_MANUFACTURER)
-    profile = {
-        "format": "light_match_profile",
-        "version": 2,
-        "revision": 1,
-        "name": f"{manu.get('full_name') or manu['name']} {model.get('name') or model['id']}",
-        "license": "CC-BY-4.0",
-        "device": {
+    profile = profile_skeleton(
+        f"{shown} {model.get('name') or model['id']}",
+        {
             "manufacturer": shown,
             "manufacturer_aliases": sorted(aliases.values(), key=str.casefold),
             "models": models,
         },
-        "capabilities": caps,
-        "provenance": {
-            "method": "imported",
-            "verified": False,
-            "notes": "Partly calibrated: imported, unverified. Capabilities and an estimated brightness curve only; "
-            "the curve comes from electrical power, not light.",
-            "imports": imports,
-        },
-    }
+        caps,
+        "Partly calibrated: imported, unverified. Capabilities and an estimated brightness curve only; "
+        "the curve comes from electrical power, not light.",
+        imports,
+    )
     return profile, log
 
 
@@ -494,21 +514,13 @@ def build_kelvin_profile(
     manufacturer: str, model: str, kelvins: list[int], source: str, aliases: list[str] | None = None
 ) -> dict[str, Any]:
     """A capabilities-only profile with a white kelvin range."""
-    return {
-        "format": "light_match_profile",
-        "version": 2,
-        "revision": 1,
-        "name": f"{manufacturer} {model}",
-        "license": "CC-BY-4.0",
-        "device": {"manufacturer": manufacturer, "manufacturer_aliases": aliases or [], "models": [model]},
-        "capabilities": {"min_kelvin": kelvins[0], "max_kelvin": kelvins[1]},
-        "provenance": {
-            "method": "imported",
-            "verified": False,
-            "notes": "Imported, unverified: white range only.",
-            "imports": [source_entry(source, ["min_kelvin", "max_kelvin"], "spec")],
-        },
-    }
+    return profile_skeleton(
+        f"{manufacturer} {model}",
+        {"manufacturer": manufacturer, "manufacturer_aliases": aliases or [], "models": [model]},
+        {"min_kelvin": kelvins[0], "max_kelvin": kelvins[1]},
+        "Imported, unverified: white range only.",
+        [source_entry(source, ["min_kelvin", "max_kelvin"], "spec")],
+    )
 
 
 def unique_name(names: set[str], base: str) -> str:
@@ -527,20 +539,24 @@ def drop_shared_models(profiles: dict[str, dict[str, Any]], primary: dict[str, s
     ``primary`` holds each profile's own ids (from its main source); ids added
     by a join are secondary. A secondary id that is someone's primary id, or
     is added to several profiles, is dropped; a primary id shared by several
-    profiles is dropped from all of them. Profiles left without ids go.
+    profiles is dropped from all of them. Profiles left without ids go. Two
+    spellings of one id in the same profile ('LCT001', 'lct001') are one
+    claim, not a share.
     """
-    claims: dict[tuple[str, str], list[tuple[str, bool]]] = {}
+    # (manufacturer, model id) -> {profile name: whether the id is its primary id}
+    claims: dict[tuple[str, str], dict[str, bool]] = {}
     for name, prof in profiles.items():
         manu = norm(prof["device"]["manufacturer"])
         for model in prof["device"]["models"]:
-            claims.setdefault((manu, norm(model)), []).append((name, norm(model) in primary.get(name, set())))
+            key = norm(model)
+            claims.setdefault((manu, key), {})[name] = key in primary.get(name, set())
     drop: set[tuple[str, str]] = set()
     for (_manu, model), owners in claims.items():
         if len(owners) < 2:
             continue
-        firsts = [n for n, is_primary in owners if is_primary]
+        firsts = [n for n, is_primary in owners.items() if is_primary]
         keep = firsts[0] if len(firsts) == 1 else None
-        drop |= {(n, model) for n, _ in owners if n != keep}
+        drop |= {(n, model) for n in owners if n != keep}
     dropped = 0
     for name, model in drop:
         device = profiles[name]["device"]
@@ -578,8 +594,7 @@ def build_all(src: Path) -> tuple[dict[str, dict[str, Any]], list[str]]:
         prof, notes = build_powercalc_profile(entry, z2m, deconz, diyhue)
         stem = unique_name(names, f"{slug(entry['manufacturer']['dir_name'])}__{slug(entry['model']['id'])}")
         profiles[stem] = prof
-        model = entry["model"]
-        primary[stem] = {norm(i) for i in [model["id"], *(model.get("aliases") or []), *(model.get("legacy_ids") or [])]}
+        primary[stem] = {norm(i) for i in powercalc_ids(entry["model"])}
         log += [f"{stem}: {n}" for n in notes]
     covered = {(norm(p["device"]["manufacturer"]), norm(m)) for p in profiles.values() for m in p["device"]["models"]}
     for module, data in sorted(load_pywizlight(src).items()):
@@ -605,13 +620,13 @@ def notice(src: Path) -> str:
     versions = {}
     vfile = src / "versions.txt"
     if vfile.exists():
-        for line in vfile.read_text().splitlines():
+        for line in vfile.read_text(encoding="utf-8").splitlines():
             parts = line.split()
             if len(parts) == 3:
                 versions[parts[0]] = f"commit {parts[1][:12]} ({parts[2]})"
     z2m = src / "z2m/lights.json"
     if z2m.exists():
-        versions["z2m"] = f"npm {json.loads(z2m.read_text())['version']}"
+        versions["z2m"] = f"npm {json.loads(z2m.read_text(encoding='utf-8'))['version']}"
     lines = [
         "# Imported lamp profiles: sources and notices",
         "",

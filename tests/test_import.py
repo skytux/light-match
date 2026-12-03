@@ -67,6 +67,8 @@ def test_output_curve_is_normalised_and_monotonic() -> None:
 def test_lumens_and_kelvin_helpers() -> None:
     assert importer.lumens_from_text("Hue white and color ambiance E26/E27 (800/806 lm)") == 806
     assert importer.lumens_from_text("Smart bulb") is None
+    assert importer.lumens_from_text("Bulb 1,100 lm") is None  # not read as 100 lm
+    assert importer.lumens_from_text("E27 9W,806lm") == 806  # a comma after a word is no separator
     assert importer.kelvin(153) == 6540 and importer.kelvin(500) == 2000
 
 
@@ -216,6 +218,17 @@ def test_shared_model_ids_are_dropped() -> None:
     assert profiles["c"]["device"]["models"] == ["C1"]  # A1 is a's own id
     assert profiles["d"]["device"]["models"] == ["D2"]  # D1 is the own id of two profiles
     assert "e" not in profiles  # nothing left
+    # two spellings of a profile's own id are one claim: both stay
+    profiles = {"f": prof("F1", "f-1"), "g": prof("G1", "F1")}
+    importer.drop_shared_models(profiles, {"f": {"f1"}, "g": {"g1"}})
+    assert profiles["f"]["device"]["models"] == ["F1", "f-1"]
+    assert profiles["g"]["device"]["models"] == ["G1"]
+
+
+def test_csv_with_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "brightness.csv"
+    path.write_bytes("bri,watt\n1,0.5\n255,9.0\n".encode("utf-8-sig"))
+    assert importer.read_lut(path)[0] == {"bri": "1", "watt": "0.5"}
 
 
 def test_write_ships_licences_and_notice(built, tmp_path: Path) -> None:

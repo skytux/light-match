@@ -25,7 +25,6 @@ const flat = (e) => [e, ...((e && e.features) || []).flatMap(flat)];
 for (const d of defs) {
   let exposes = d.exposes;
   if (typeof exposes === "function") { try { exposes = exposes(undefined, {}); } catch { continue; } }
-  const all = (exposes || []).flatMap(flat);
   const light = (exposes || []).find((e) => e && e.type === "light");
   if (!light) continue;
   const f = flat(light);
