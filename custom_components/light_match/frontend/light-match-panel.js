@@ -20,29 +20,23 @@ function screenLevel(output, floor = 0.5) {
 const SCREEN_FLOOR_DEFAULT = 50;
 
 function screenFloor() {
-  const v = Number(storageGet("light_match_screen_floor"));
-  return storageGet("light_match_screen_floor") !== "" && v >= 0 && v <= 90 ? v : SCREEN_FLOOR_DEFAULT;
+  const raw = storageGet("light_match_screen_floor");
+  const v = Number(raw);
+  return raw !== "" && v >= 0 && v <= 90 ? v : SCREEN_FLOOR_DEFAULT;
 }
 
 const decodeSrgb = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
 // CIE xy + relative output -> CSS colour on an sRGB screen (see screenLevel).
+// The strongest channel is scaled to the screen level, so the hue is kept.
 function xyToCss(xy, output = 1, floor = 0.5) {
-  const [x, y] = xy;
-  if (!(y > 0)) return "rgb(0,0,0)";
-  const X = x / y, Z = (1 - x - y) / y;
-  let r = 3.2406 * X - 1.5372 - 0.4986 * Z;
-  let g = -0.9689 * X + 1.8758 + 0.0415 * Z;
-  let b = 0.0557 * X - 0.204 + 1.057 * Z;
-  r = Math.max(0, r); g = Math.max(0, g); b = Math.max(0, b);
-  const m = Math.max(r, g, b) || 1;
-  const k = decodeSrgb(screenLevel(output, floor)) / m;
-  const enc = (c) => {
-    c = Math.min(1, c * k);
-    return Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055));
-  };
-  return `rgb(${enc(r)}, ${enc(g)}, ${enc(b)})`;
+  if (!(xy[1] > 0)) return "rgb(0,0,0)";
+  const lin = xyToLinear(xy);
+  const k = decodeSrgb(screenLevel(output, floor)) / (Math.max(...lin) || 1);
+  const [r, g, b] = lin.map((c) => linearToSrgb8(c * k));
+  return `rgb(${r}, ${g}, ${b})`;
 }
+
 function storageGet(key) {
   try {
     return localStorage.getItem(key) || "";
@@ -241,8 +235,8 @@ function cameraStep(command, meas, target, opts = {}) {
         _clamp(out.xy_color[1] + gain * (target.y - meas.y), 0, 0.85),
       ].map((v) => Math.round(v * 10000) / 10000);
     } else if (Array.isArray(out.hs_color)) {
-      const [th, ts] = rgbToHs(xyToLinear([target.x, target.y]).map((c) => c));
-      const [mh, ms] = rgbToHs(xyToLinear([meas.x, meas.y]).map((c) => c));
+      const [th, ts] = rgbToHs(xyToLinear([target.x, target.y]));
+      const [mh, ms] = rgbToHs(xyToLinear([meas.x, meas.y]));
       let dh = th - mh;
       if (dh > 180) dh -= 360;
       if (dh < -180) dh += 360;
@@ -488,7 +482,7 @@ class LightMatchPanel extends HTMLElement {
 
   _order() {
     const cells = this._profile ? this._profile.cells : [];
-    if (this._quick && this._profile.quick && this._profile.quick.length) {
+    if (this._quick && this._profile && this._profile.quick && this._profile.quick.length) {
       return this._profile.quick.map((k) => cells.findIndex((c) => c.key === k)).filter((i) => i >= 0);
     }
     return cells.map((_, i) => i);
@@ -577,6 +571,10 @@ class LightMatchPanel extends HTMLElement {
     this._readOnly = null;
     if (this._targets.size === 0 || (this._targets.size === 1 && this._targets.has(previous))) this._targets = new Set([entryId]);
     this._reference = this._defaultReference(entry);
+    // Drop the previous lamp's cells first: if loading fails, Save must not
+    // write them to this lamp.
+    this._profile = null;
+    this._command = null;
     await this._loadProfile();
     const order = this._order();
     const firstOpen = order.find((i) => !this._profile.cells[i].calibrated);
@@ -696,10 +694,14 @@ class LightMatchPanel extends HTMLElement {
   async _reset(all = false) {
     if (all && !confirm("Forget every calibrated cell of this lamp?")) return;
     const key = all ? "*" : this._cell.key;
-    await this._ws("cell/reset", { entry_id: this._entryId, key });
-    await this._loadProfile();
-    await this._goto(this._index);
-    this._flash(all ? "All cells reset." : "Cell reset to its default.");
+    try {
+      await this._ws("cell/reset", { entry_id: this._entryId, key });
+      await this._loadProfile();
+      await this._goto(this._index);
+      this._flash(all ? "All cells reset." : "Cell reset to its default.");
+    } catch (err) {
+      this._flash(`Not reset: ${err.message || err}`);
+    }
   }
 
   // Phone browsers and the companion app ignore blob downloads: sign the HTTP
@@ -891,9 +893,9 @@ class LightMatchPanel extends HTMLElement {
   }
 
   _filesCard() {
-    const others = this._entries;
-    if (!others.some((e) => e.entry_id === this._copyFromId)) {
-      const other = others.find((e) => e.entry_id !== this._entryId);
+    const lamps = this._entries;
+    if (!lamps.some((e) => e.entry_id === this._copyFromId)) {
+      const other = lamps.find((e) => e.entry_id !== this._entryId);
       this._copyFromId = other ? other.entry_id : null;
     }
     const lib = Boolean(this._browse);
@@ -924,9 +926,9 @@ class LightMatchPanel extends HTMLElement {
           : ""
       }
       ${
-        lib && others.length > 1
+        lib && lamps.length > 1
           ? `<div class="copyfrom">
-        <label>Copy calibration from<select id="copyfrom">${others
+        <label>Copy calibration from<select id="copyfrom">${lamps
           .map((e) => `<option value="${esc(e.entry_id)}" ${e.entry_id === this._copyFromId ? "selected" : ""}>${esc(e.title)}</option>`)
           .join("")}</select></label>
         <button id="copygo">Copy</button>
@@ -1005,7 +1007,7 @@ class LightMatchPanel extends HTMLElement {
     try {
       if (kind === "apply") {
         const item = this._browse.mine.find((i) => i.id === id);
-        await this._apply({ library_id: id }, `the saved profile ${item ? item.name : ""}`);
+        await this._apply({ library_id: id }, `the saved profile ${item ? item.name : id}`);
       } else if (kind === "db") {
         const item = [...this._browse.builtin, ...this._browse.community].find((i) => i.id === id);
         await this._apply({ db_id: id }, `the profile ${item ? item.name : id}`);
@@ -1097,6 +1099,7 @@ class LightMatchPanel extends HTMLElement {
     const $ = (sel) => this.shadowRoot.querySelector(sel);
     const nickname = $("#nick").value.trim();
     const github = $("#gh").value.trim();
+    const notes = $("#notes").value.trim();
     storageSet("light_match_nickname", nickname);
     storageSet("light_match_github", github);
     try {
@@ -1104,11 +1107,11 @@ class LightMatchPanel extends HTMLElement {
         entry_id: this._entryId,
         nickname,
         github,
-        notes: $("#notes").value.trim(),
+        notes,
         reference: this._reference || null,
       });
       const query = new URLSearchParams();
-      for (const [key, value] of Object.entries({ nickname, github, notes: $("#notes").value.trim(), reference: this._reference || "" })) {
+      for (const [key, value] of Object.entries({ nickname, github, notes, reference: this._reference || "" })) {
         if (value) query.set(key, value);
       }
       const qs = query.toString();
@@ -1203,6 +1206,7 @@ class LightMatchPanel extends HTMLElement {
   // A full-screen colour patch. Back (Android, browser), Esc, leaving full
   // screen and a tap all close it; it adds one history entry so Back closes
   // the patch instead of leaving the panel. onClose(tapped) runs once.
+  // Returns the patch element; _render puts it back after a re-render.
   _overlay(background, text, onClose) {
     if (this._closeOverlay) this._closeOverlay("replaced");
     const div = document.createElement("div");
@@ -1215,6 +1219,7 @@ class LightMatchPanel extends HTMLElement {
       if (closed) return;
       closed = true;
       this._closeOverlay = null;
+      this._overlayEl = null;
       window.removeEventListener("popstate", onPop);
       document.removeEventListener("fullscreenchange", onFullscreen);
       document.removeEventListener("keydown", onKey);
@@ -1240,13 +1245,18 @@ class LightMatchPanel extends HTMLElement {
     document.addEventListener("keydown", onKey);
     div.addEventListener("click", () => close("tap"));
     this._closeOverlay = close;
+    this._overlayEl = div;
     this.shadowRoot.appendChild(div);
     if (div.requestFullscreen) {
       div
         .requestFullscreen()
-        .then(() => document.addEventListener("fullscreenchange", onFullscreen))
+        .then(() => {
+          // closed before full screen came on: removing the patch already left it
+          if (!closed) document.addEventListener("fullscreenchange", onFullscreen);
+        })
         .catch(() => {});
     }
+    return div;
   }
 
   // The neutral white at 100 % the screen is matched to.
@@ -1534,10 +1544,10 @@ class LightMatchPanel extends HTMLElement {
     const anchor = mode === "absolute"
       ? `<p class="meta">${cam.anchor ? "100 % anchor measured." : "First measure the 100 % anchor: it sets the lamp's full white as output 1.0."} <a href="#" id="camanchor">${cam.anchor ? "Measure again" : "Measure 100 % anchor"}</a></p>`
       : "";
-    const patch = cam.patches ? CAM_PATCHES[cam.patches.length] : null;
+    const patch = CAM_PATCHES[cam.patches ? cam.patches.length : 0];
     const correction = `<details class="camfix"><summary>Camera correction (optional, recommended without a reference lamp)${matrix ? " · in use" : ""}</summary>
         <p class="hint">Open this panel on a second screen (computer or tablet), match that screen to the lamp at 100 % and set it up as described above, then press <b>Show patches</b> there. Fill the middle of this camera picture with each patch in turn and measure it here. The correction is kept in this browser.</p>
-        <div class="buttons left"><button id="campatch">${patch ? `Measure ${patch.name}` : "Measure red"}</button>${cam.patches ? `<span class="meta">${cam.patches.length}/4</span>` : ""}${matrix ? `<a href="#" id="camforget">Forget the correction</a>` : ""}</div>
+        <div class="buttons left"><button id="campatch">Measure ${patch.name}</button>${cam.patches ? `<span class="meta">${cam.patches.length}/4</span>` : ""}${matrix ? `<a href="#" id="camforget">Forget the correction</a>` : ""}</div>
       </details>`;
     const busy = !!cam.running;
     const log = (cam.log || []).slice(-4).map((l) => `<li>${esc(l)}</li>`).join("");
@@ -1564,7 +1574,19 @@ class LightMatchPanel extends HTMLElement {
     </details>`;
   }
 
+  // One start at a time: a second tap while the permission prompt is open
+  // would open a second stream that is never stopped.
   async _camStart() {
+    if (this._camStarting || this._cam) return;
+    this._camStarting = true;
+    try {
+      await this._camOpenStream();
+    } finally {
+      this._camStarting = false;
+    }
+  }
+
+  async _camOpenStream() {
     this._camError = null;
     const mode = this._camMode || (this._reference ? "lamp" : "absolute");
     this._camMode = mode;
@@ -1643,6 +1665,11 @@ class LightMatchPanel extends HTMLElement {
       await video.play();
     } catch (err) {
       // autoplay of a muted inline video is allowed; ignore
+    }
+    if (this.isConnected === false) {
+      // the panel was left while the camera started: do not keep it running
+      stream.getTracks().forEach((t) => t.stop());
+      return;
     }
     this._cam = {
       stream, track, video, wrap, caps, plan, accepted: false, regions: {}, log: [],
@@ -1950,9 +1977,7 @@ class LightMatchPanel extends HTMLElement {
   // Full-screen red, green, blue and white patches for the camera correction: one overlay, a tap shows the next.
   _camShowPatches() {
     const text = (i) => `Patch ${i + 1}/4: ${CAM_PATCHES[i].name}. Measure it with the camera, then tap for the next. Back closes.`;
-    this._overlay(CAM_PATCHES[0].css, text(0));
-    const div = this.shadowRoot.querySelector(".fullscreen:last-of-type");
-    if (!div) return;
+    const div = this._overlay(CAM_PATCHES[0].css, text(0));
     let i = 0;
     div.addEventListener(
       "click",
@@ -2140,12 +2165,14 @@ class LightMatchPanel extends HTMLElement {
 
   async _githubLogin() {
     try {
-      this._ghCode = await this._ws("github/login");
+      const code = await this._ws("github/login");
+      this._ghCode = code;
       this._render();
       const started = Date.now();
-      let wait = (this._ghCode.interval || 5) * 1000;
+      let wait = (code.interval || 5) * 1000;
       const tick = async () => {
-        if (!this._ghCode || Date.now() - started > (this._ghCode.expires_in || 900) * 1000) {
+        if (this._ghCode !== code) return; // cancelled, or a newer sign-in polls
+        if (Date.now() - started > (code.expires_in || 900) * 1000) {
           this._ghCode = null;
           this._render();
           return;
@@ -2154,18 +2181,24 @@ class LightMatchPanel extends HTMLElement {
         try {
           res = await this._ws("github/poll");
         } catch (err) {
+          if (this._ghCode !== code) return; // cancelled meanwhile: leave a newer sign-in alone
           this._ghCode = null;
           this._flash(`GitHub sign-in failed: ${err.message || err}`);
           this._render();
           return;
         }
+        if (this._ghCode !== code) return;
         if (res.status === "pending" || res.status === "slow_down") {
           if (res.interval) wait = res.interval * 1000;
           setTimeout(tick, wait);
           return;
         }
         this._ghCode = null;
-        this._github = await this._ws("github/status");
+        try {
+          this._github = await this._ws("github/status");
+        } catch (err) {
+          // keep the old status; the message below still tells what happened
+        }
         this._render();
         this._flash(res.status === "done" ? `Signed in to GitHub as ${res.login || "?"}.` : "GitHub sign-in not completed.");
       };
@@ -2182,6 +2215,7 @@ class LightMatchPanel extends HTMLElement {
       if (on) await this._checkNow();
       else await this._reload();
     } catch (err) {
+      this._render();
       this._flash(`Not changed: ${err.message || err}`);
     }
   }
@@ -2214,6 +2248,7 @@ class LightMatchPanel extends HTMLElement {
         <p class="message">${esc(this._message)}</p></div>`;
     } else {
       const cell = this._cell;
+      const order = this._order();
       const pct = entry.total ? Math.round((100 * entry.calibrated) / entry.total) : 0;
       body = `
       <div class="card">
@@ -2233,7 +2268,7 @@ class LightMatchPanel extends HTMLElement {
         cell
           ? `<div class="card">
         <h2><span class="dot big" style="background:${this._swatch(cell)}"></span>${esc(this._label(cell))}
-          <small>${esc(SOURCE_LABEL[cell.source] || cell.source)} · ${this._order().indexOf(this._index) + 1}/${this._order().length}${this._quick ? " quick" : ""}</small></h2>
+          <small>${esc(SOURCE_LABEL[cell.source] || cell.source)} · ${order.indexOf(this._index) + 1}/${order.length}${this._quick ? " quick" : ""}</small></h2>
         <p class="meta">Target in lm-ref-1: xy ${cell.target ? cell.target.xy.join(", ") : "-"} · ${cell.target ? (cell.target.relative_output * 100).toPrecision(2) : "-"} % of full output</p>
         <div class="target">
           <button class="swatch" id="swatch" title="Show full screen" style="background:${this._targetCss(cell)}"></button>
@@ -2265,7 +2300,7 @@ class LightMatchPanel extends HTMLElement {
           : ""
       }
       ${this._shareOpen ? this._shareCard() : ""}
-      <div class="card">${this._profile && this._profile.cells.length ? this._grid() : "<p>This lamp has nothing to calibrate.</p>"}</div>
+      <div class="card">${!this._profile ? "<p>The cells of this lamp are not loaded.</p>" : this._profile.cells.length ? this._grid() : "<p>This lamp has nothing to calibrate.</p>"}</div>
       ${this._filesCard()}
       ${this._browse ? this._libraryCard() : ""}
       ${this._groups && this._browse ? this._groupsCard() : ""}
@@ -2351,7 +2386,7 @@ class LightMatchPanel extends HTMLElement {
         .grid td { padding: 2px; text-align:center; }
         .cell { width: 100%; min-width: 28px; height: 26px; padding: 0; font-size: 13px; }
         .cell.model { background: var(--secondary-background-color); color: var(--secondary-text-color); font-size: 11px; }
-      .cell.done { background: var(--success-color, #43a047); color: #fff; border-color: transparent; }
+        .cell.done { background: var(--success-color, #43a047); color: #fff; border-color: transparent; }
         .cell.quick { border: 2px dashed var(--primary-color); }
         .cell.current { outline: 2px solid var(--primary-color); outline-offset: 1px; }
         .cell.leds, .legend.leds { background-image: linear-gradient(90deg, #e53935, #43a047, #1e88e5); background-size: 100% 4px; background-repeat: no-repeat; background-position: bottom; }
@@ -2366,6 +2401,8 @@ class LightMatchPanel extends HTMLElement {
       menu.hass = this._hass;
       menu.narrow = this._narrow;
     }
+    // innerHTML dropped an open full-screen patch; put it back on top
+    if (this._overlayEl) root.appendChild(this._overlayEl);
     this._bind();
     this._camAttach();
   }
@@ -2382,7 +2419,11 @@ class LightMatchPanel extends HTMLElement {
         fn();
       });
     on("#entry", "change", async (e) => {
-      await this._selectEntry(e.target.value);
+      try {
+        await this._selectEntry(e.target.value);
+      } catch (err) {
+        this._message = `Could not load: ${err.message || err}`;
+      }
       this._render();
     });
     on("#reference", "change", (e) => {
