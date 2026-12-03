@@ -176,6 +176,15 @@ def test_inference_learns_brightness_curve_and_colour() -> None:
     assert rgbw.cell_command("color:red:50")["brightness"] < 128
 
 
+def test_inference_takes_the_tint_from_a_cell_in_the_same_mode() -> None:
+    profile = Profile(SourceCaps.from_modes(["rgbw", "color_temp"], 2200, 6500, floor=26))
+    profile.set_cell("white:2700:1", {"brightness": 26, "rgbw_color": [255, 100, 0, 200]})
+    profile.set_cell("white:2700:100", {"brightness": 255, "color_temp_kelvin": 2900})
+    # 20 % is a ct cell: the nearer 1 % cell is a colour-LED white, so the 100 % tint is used
+    assert profile.cell_mode("white:2700:20") == "color_temp"
+    assert profile.cell_command("white:2700:20")["color_temp_kelvin"] == 2900
+
+
 def test_quick_keys() -> None:
     from custom_components.light_match.profile import quick_keys
 
@@ -301,6 +310,11 @@ def test_validate_command() -> None:
         ({"brightness": 5, "color_temp_kelvin": 100}, "color_temp"),
         ({"brightness": 5}, "hs"),
         ("x", "hs"),
+        # values of the wrong type raise ValueError too, the only error callers catch
+        ({"brightness": 5, "hs_color": [None, 10]}, "hs"),
+        ({"brightness": 5, "rgbw_color": [1, None, 0, 0]}, "rgbw"),
+        ({"brightness": 5, "color_temp_kelvin": [3000]}, "color_temp"),
+        ({"brightness": 5, "hs_color": [0, 10]}, ["hs"]),
     ]:
         with pytest.raises(ValueError):
             validate_command(bad, mode)
@@ -351,6 +365,23 @@ def test_convert_command() -> None:
     cmd = convert_command({"brightness": 100, "color_temp_kelvin": 3000}, "color_temp", "rgb", RGBW)
     assert cmd["rgb_color"][0] == 255 and cmd["rgb_color"][2] < 255
     assert convert_command({"brightness": 100, "rgb_color": [255, 0, 0]}, "rgb", "brightness", RGBW) == {"brightness": 100}
+    # below the floor: the sub-floor trick only on a lamp that dims its channels there
+    red = {"brightness": 3, "hs_color": [0, 100]}
+    assert convert_command(red, "hs", "rgbw", RGBW_NOCT) == {"brightness": 26, "rgbw_color": [29, 0, 0, 0]}
+    nosub = SourceCaps.from_modes(["rgbw"], floor=26, subfloor=False)
+    assert convert_command(red, "hs", "rgbw", nosub) == {"brightness": 3, "rgbw_color": [255, 0, 0, 0]}
+
+
+def test_import_skips_cells_with_a_bad_mode() -> None:
+    data = {
+        "format": "light_match_profile", "version": 1,
+        "modes": {"color": ["rgbw"], "white": "color_temp"},
+        "cells": {
+            "color:red:50": {"brightness": 128, "rgbw_color": [255, 0, 0, 0]},
+            "white:4000:50": {"brightness": 120, "color_temp_kelvin": 4100},
+        },
+    }
+    assert Profile(RGBW).import_json(data) == (1, 1)
 
 
 def test_brightness_curve() -> None:
