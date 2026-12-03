@@ -7,7 +7,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 import pytest
 
+from custom_components.light_match.config_flow import _describe
 from custom_components.light_match.const import DOMAIN
+from custom_components.light_match.database import ModelProfile
 
 from .conftest import add_twin, twin_id
 
@@ -97,3 +99,9 @@ async def test_user_flow_shows_detected_profile(hass: HomeAssistant, sources, wi
     entry = hass.config_entries.async_get_entry(result["result"].entry_id)
     assert entry.runtime_data.model_profile().id == "imported/wiz__esp01_shrgb_03"
     assert entry.runtime_data.floor() == 26  # from wiz/generic, merged
+
+
+def test_describe_names_every_method() -> None:
+    """A camera calibrated profile in the database must not break the profile select."""
+    prof = ModelProfile("acme/cam", {"name": "Acme Cam", "provenance": {"method": "camera", "verified": False}})
+    assert _describe(prof) == "Acme Cam (rough camera calibration, unverified)"

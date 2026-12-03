@@ -131,32 +131,33 @@ class OnlineUpdater:
             body = await resp.content.read(MAX_PROFILE_BYTES * 64 + 1)
             return 200, body, resp.headers.get("ETag")
 
-    async def async_update(self, *, force: bool = False) -> dict[str, Any]:
+    def _finish(self, result: dict[str, Any], error: str | None = None) -> dict[str, Any]:
+        """Remember and return the result of a check (with its error, if any)."""
+        if error:
+            result["error"] = error
+        self.last_result = result
+        return result
+
+    async def async_update(self) -> dict[str, Any]:
         """Fetch the index and changed profiles; return what happened."""
-        if not (self.enabled or force):
+        if not self.enabled:
             return {"enabled": False}
         session = async_get_clientsession(self.hass)
         result: dict[str, Any] = {"enabled": True, "index": "unchanged", "downloaded": [], "rejected": [], "kept": 0}
         try:
             status, body, etag = await self._get(session, INDEX_URL, self.cache.get("etag"))
         except (aiohttp.ClientError, TimeoutError) as err:
-            result["error"] = f"index not fetched: {err}"
-            self.last_result = result
-            return result
+            return self._finish(result, f"index not fetched: {err}")
         if status == 200:
             try:
                 index = validate_index(json.loads(body))
             except (ValueError, vol.Invalid) as err:
-                result["error"] = f"index rejected: {err}"
-                self.last_result = result
-                return result
+                return self._finish(result, f"index rejected: {err}")
             self.cache["index"] = index
             self.cache["etag"] = etag
             result["index"] = "updated"
         elif status != 304 or not self.cache.get("index"):
-            result["error"] = f"index not fetched: HTTP {status}"
-            self.last_result = result
-            return result
+            return self._finish(result, f"index not fetched: HTTP {status}")
         index = validate_index(self.cache["index"])
 
         cached: dict[str, dict[str, Any]] = self.cache.get("profiles") or {}
@@ -200,14 +201,16 @@ class OnlineUpdater:
             fresh[pid], fresh_hashes[pid] = json.loads(body), entry["sha256"]
             result["downloaded"].append(pid)
 
+        if not self.enabled:
+            # turned off while the downloads ran: the off switch already dropped the cache
+            return {"enabled": False}
         self.cache["profiles"] = fresh
         self.cache["hashes"] = fresh_hashes
         self.cache["checked"] = dt_util.utcnow().isoformat()
         await self._cache_store.async_save(self.cache)
         self._apply_cache()
         result["checked"] = self.cache["checked"]
-        self.last_result = result
-        return result
+        return self._finish(result)
 
     def status(self) -> dict[str, Any]:
         """Settings and the last check, for the panel."""
