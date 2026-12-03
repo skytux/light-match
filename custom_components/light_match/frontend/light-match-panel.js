@@ -2181,6 +2181,7 @@ class LightMatchPanel extends HTMLElement {
         try {
           res = await this._ws("github/poll");
         } catch (err) {
+          if (this._ghCode !== code) return; // cancelled meanwhile: leave a newer sign-in alone
           this._ghCode = null;
           this._flash(`GitHub sign-in failed: ${err.message || err}`);
           this._render();
