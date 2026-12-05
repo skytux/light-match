@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.2 - 2026-12-05
+
+- Lint: one blank line too many after the imports in `config_flow.py` stopped `scripts/test.sh` at the ruff step, so the 0.9.1 tests never ran. No behaviour change.
+
 ## 0.9.1 - 2026-12-03
 
 Code review, bug fixes and cleanup (review agents per part, each checked by a second agent).

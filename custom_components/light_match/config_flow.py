@@ -27,7 +27,6 @@ from .const import (
     WHITE_COLORS,
 )
 
-
 # How each provenance method reads in the profile select.
 METHOD_LABELS = {
     "spec": "spec-based",
